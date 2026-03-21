@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ILLUDE</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      background: #0a0a0a;
+      color: #e0e0e0;
+      font-family: 'SF Mono', 'Monaco', 'Inconsolata', monospace;
+      font-size: 12px;
+      overflow: hidden;
+      display: flex;
+      height: 100vh;
+    }
+
+    #sidebar {
+      width: 240px;
+      background: #111;
+      border-right: 1px solid #222;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+      overflow-y: auto;
+    }
+
+    #canvas-container {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    #gl-canvas {
+      width: 100%;
+      height: 100%;
+    }
+
+    h1 {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: 2px;
+      color: #fff;
+    }
+
+    .section {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .section-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 8px;
+    }
+
+    .section-title {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+      color: #666;
+    }
+
+    .toggle-all-btn {
+      font-size: 9px;
+      padding: 3px 8px;
+      background: #1a2a3a;
+      border: 1px solid #4a9eff;
+      color: #4a9eff;
+      border-radius: 3px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+
+    .toggle-all-btn:hover {
+      background: #2a3a4a;
+    }
+
+    .toggle-all-btn.manual {
+      background: #1a1a1a;
+      border-color: #555;
+      color: #888;
+    }
+
+    .mode-select {
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #e0e0e0;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 11px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .shader-btn {
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #888;
+      padding: 8px 12px;
+      text-align: left;
+      cursor: pointer;
+      border-radius: 4px;
+      transition: all 0.15s;
+    }
+
+    .shader-btn:hover {
+      background: #222;
+      color: #ccc;
+    }
+
+    .shader-btn.active {
+      background: #2a2a2a;
+      border-color: #555;
+      color: #fff;
+    }
+
+    .param-row {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .param-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .param-name {
+      font-size: 11px;
+      color: #aaa;
+    }
+
+    .param-value {
+      font-size: 10px;
+      color: #666;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .param-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .param-slider {
+      -webkit-appearance: none;
+      flex: 1;
+      height: 4px;
+      background: #222;
+      border-radius: 2px;
+      outline: none;
+    }
+
+    .param-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 12px;
+      height: 12px;
+      background: #666;
+      border-radius: 50%;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    .param-slider::-webkit-slider-thumb:hover {
+      background: #888;
+    }
+
+    .param-slider.audio-driven::-webkit-slider-thumb {
+      background: #4a9eff;
+    }
+
+    .mode-toggle {
+      font-size: 9px;
+      padding: 2px 6px;
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #666;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+
+    .mode-toggle.audio {
+      background: #1a2a3a;
+      border-color: #4a9eff;
+      color: #4a9eff;
+    }
+
+    #audio-meter {
+      height: 6px;
+      background: #1a1a1a;
+      border-radius: 3px;
+      overflow: hidden;
+    }
+
+    #audio-meter-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #4a9eff, #9a4aff);
+      transition: width 0.05s;
+    }
+
+    #audio-status {
+      font-size: 10px;
+      color: #666;
+    }
+
+    #start-audio {
+      background: #1a2a3a;
+      border: 1px solid #4a9eff;
+      color: #4a9eff;
+      padding: 8px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 11px;
+    }
+
+    #start-audio:hover {
+      background: #2a3a4a;
+    }
+
+    #start-audio.active {
+      background: #4a9eff;
+      color: #000;
+    }
+  </style>
+</head>
+<body>
+  <div id="sidebar">
+    <h1>ILLUDE</h1>
+
+
+    <div class="section">
+      <div class="section-title">Shaders</div>
+      <button class="shader-btn active" data-shader="radial">Radial Sine Grating</button>
+      <button class="shader-btn" data-shader="moire" disabled>Moire (coming)</button>
+      <button class="shader-btn" data-shader="rxndiff" disabled>Reaction-Diffusion (coming)</button>
+    </div>
+
+    <div class="section" id="params-section">
+      <div class="section-header">
+        <div class="section-title">Parameters</div>
+        <button id="toggle-all-modes" class="toggle-all-btn" title="Toggle all parameters">ALL A</button>
+      </div>
+      <!-- Parameters injected by JS -->
+    </div>
+
+    <div class="section">
+      <div class="section-title">Audio Input</div>
+      <button id="start-audio">Enable Microphone</button>
+      <div id="audio-status">Not connected</div>
+      <div id="audio-meter">
+        <div id="audio-meter-fill"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="canvas-container">
+    <canvas id="gl-canvas"></canvas>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
