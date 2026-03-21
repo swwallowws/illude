@@ -171,7 +171,98 @@ void main() {
       { name: 'phi2', label: 'Phase 2', min: -3, max: 3, value: 0, audioSource: null },
       { name: 'sharpness', label: 'Sharpness', min: 0, max: 1, value: 0.5, audioSource: 'flux' },
     ],
-    hasPhase: false, // Moiré uses phi1/phi2 instead
+    hasPhase: false,
+  },
+
+  rxndiff: {
+    name: 'Reaction-Diffusion',
+    // Simulation shader - updates chemical concentrations
+    source: `
+precision highp float;
+
+uniform vec2 u_resolution;
+uniform sampler2D u_prevState;
+
+uniform float u_feed;
+uniform float u_kill;
+uniform float u_diffuseA;
+uniform float u_diffuseB;
+uniform float u_dt;
+
+uniform float u_rms;
+
+void main() {
+    vec2 texel = 1.0 / u_resolution;
+    vec2 uv = gl_FragCoord.xy / u_resolution;
+
+    vec4 state = texture2D(u_prevState, uv);
+    float A = state.r;
+    float B = state.g;
+
+    // Laplacian with 3x3 convolution kernel
+    vec4 n = texture2D(u_prevState, uv + vec2(0.0, texel.y));
+    vec4 s = texture2D(u_prevState, uv + vec2(0.0, -texel.y));
+    vec4 e = texture2D(u_prevState, uv + vec2(texel.x, 0.0));
+    vec4 w = texture2D(u_prevState, uv + vec2(-texel.x, 0.0));
+
+    float lapA = (n.r + s.r + e.r + w.r) - 4.0 * A;
+    float lapB = (n.g + s.g + e.g + w.g) - 4.0 * B;
+
+    // Gray-Scott equations
+    float reaction = A * B * B;
+    float feed = u_feed + u_rms * 0.01;
+    float kill = u_kill;
+
+    float dA = u_diffuseA * lapA - reaction + feed * (1.0 - A);
+    float dB = u_diffuseB * lapB + reaction - (feed + kill) * B;
+
+    float nextA = clamp(A + dA * u_dt, 0.0, 1.0);
+    float nextB = clamp(B + dB * u_dt, 0.0, 1.0);
+
+    gl_FragColor = vec4(nextA, nextB, 0.0, 1.0);
+}
+`,
+    // Display shader - visualizes the state
+    displaySource: `
+precision highp float;
+
+uniform vec2 u_resolution;
+uniform sampler2D u_prevState;
+uniform float u_time;
+uniform float u_rms;
+
+vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main() {
+    vec2 uv = gl_FragCoord.xy / u_resolution;
+    vec4 state = texture2D(u_prevState, uv);
+
+    float B = state.g;
+
+    // Visualize B concentration in dark yellow/gold
+    float hue = 0.12 + B * 0.05;  // Yellow-gold range
+    float sat = 0.8;
+    float val = 0.05 + B * 0.5;  // Dark
+
+    vec3 color = hsv2rgb(vec3(hue, sat, val));
+    color *= 0.9 + u_rms * 0.2;
+
+    gl_FragColor = vec4(color, 1.0);
+}
+`,
+    params: [
+      { name: 'feed', label: 'Feed Rate', min: 0.01, max: 0.08, value: 0.037, audioSource: 'rms' },
+      { name: 'kill', label: 'Kill Rate', min: 0.04, max: 0.07, value: 0.06, audioSource: 'centroid' },
+      { name: 'diffuseA', label: 'Diffuse A', min: 0.5, max: 1.0, value: 0.9, audioSource: null },
+      { name: 'diffuseB', label: 'Diffuse B', min: 0.1, max: 0.6, value: 0.4, audioSource: 'bass' },
+      { name: 'dt', label: 'Speed', min: 0.5, max: 1.5, value: 1.0, audioSource: null },
+    ],
+    hasPhase: false,
+    needsFramebuffer: true,
   },
 };
 
@@ -221,8 +312,8 @@ class Illude {
     this.currentShader = shaderId;
     const shader = SHADERS[shaderId];
 
-    // Compile new shader
-    this.renderer.setShaderSource(shader.source);
+    // Compile shader(s) - pass display shader if it exists (for framebuffer mode)
+    this.renderer.setShaderSource(shader.source, shader.displaySource || null);
 
     // Reset parameter modes for new shader
     this.paramModes = {};
@@ -394,7 +485,7 @@ class Illude {
     }
 
     // Build filtered features for shader
-    const filteredFeatures = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0 };
+    const filteredFeatures = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0 };
     const enabledSources = new Set();
 
     for (const param of this.paramDefs) {
@@ -406,7 +497,7 @@ class Illude {
     if (enabledSources.size > 0) {
       filteredFeatures.rms = features.rms;
     }
-    for (const source of ['centroid', 'bass', 'mid', 'high']) {
+    for (const source of ['centroid', 'bass', 'mid', 'high', 'flux']) {
       if (enabledSources.has(source)) {
         filteredFeatures[source] = features[source];
       }
