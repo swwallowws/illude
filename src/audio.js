@@ -172,11 +172,15 @@ export class AudioPipeline {
       }
     }
 
-    // Normalize each band
+    // Normalize each band (with sqrt curve for better low-end response)
+    const rawBass = Math.min(1, (bands.bass.sum / bands.bass.count) * 10);
+    const rawMid = Math.min(1, (bands.mid.sum / bands.mid.count) * 15);
+    const rawHigh = Math.min(1, (bands.high.sum / bands.high.count) * 20);
+
     return {
-      bass: Math.min(1, (bands.bass.sum / bands.bass.count) * 10),
-      mid: Math.min(1, (bands.mid.sum / bands.mid.count) * 15),
-      high: Math.min(1, (bands.high.sum / bands.high.count) * 20),
+      bass: Math.sqrt(rawBass),   // sqrt curve: boosts low values
+      mid: Math.sqrt(rawMid),
+      high: rawHigh,
     };
   }
 

@@ -29,7 +29,7 @@ export class Renderer {
     this.params = {
       k: 15,
       phase: 0,
-      spiralTightness: 3.14,
+      spiralTightness: 6,
       contrast: 0.5,
     };
 
