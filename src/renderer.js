@@ -25,12 +25,12 @@ export class Renderer {
     this.isRunning = false;
     this.animationId = null;
 
-    // Parameters with defaults
+    // Parameters with defaults (midpoint of ranges)
     this.params = {
-      k: 10,
+      k: 15,
       phase: 0,
-      spiralTightness: 0,
-      contrast: 0.9,
+      spiralTightness: 3.14,
+      contrast: 0.5,
     };
 
     // Audio features (updated externally)

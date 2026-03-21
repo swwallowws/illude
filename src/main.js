@@ -79,11 +79,11 @@ class Illude {
     this.renderer = null;
     this.audio = null;
 
-    // Parameter definitions
+    // Parameter definitions (initial values at midpoint of range)
     this.paramDefs = [
-      { name: 'k', label: 'Ring Density', min: 1, max: 30, value: 10, audioSource: 'centroid' },
-      { name: 'spiralTightness', label: 'Spiral', min: 0, max: 6.28, value: 0, audioSource: 'bass' },
-      { name: 'contrast', label: 'Contrast', min: 0, max: 1, value: 0.9, audioSource: 'rms' },
+      { name: 'k', label: 'Ring Density', min: 1, max: 30, value: 15, audioSource: 'centroid' },
+      { name: 'spiralTightness', label: 'Spiral', min: 0, max: 6.28, value: 3.14, audioSource: 'bass' },
+      { name: 'contrast', label: 'Contrast', min: 0, max: 1, value: 0.5, audioSource: 'rms' },
     ];
 
     // Parameter modes (manual or audio-driven) - start with audio for params that support it
@@ -181,10 +181,10 @@ class Illude {
   buildParamUI() {
     const container = document.getElementById('params-section');
 
-    // Keep the section title
-    const title = container.querySelector('.section-title');
+    // Keep the section header (contains title + toggle button)
+    const header = container.querySelector('.section-header');
     container.innerHTML = '';
-    container.appendChild(title);
+    if (header) container.appendChild(header);
 
     for (const param of this.paramDefs) {
       const row = document.createElement('div');
@@ -277,19 +277,21 @@ class Illude {
 
     this.renderer.setAudioFeatures(filteredFeatures);
 
-    // Update audio-driven parameters
-    for (const param of this.paramDefs) {
-      if (this.paramModes[param.name] === 'audio' && param.audioSource) {
-        const audioValue = features[param.audioSource] || 0;
-        const mappedValue = param.min + audioValue * (param.max - param.min);
-        param.value = mappedValue;
-        this.renderer.setParam(param.name, mappedValue);
+    // Update audio-driven parameters (only when mic is active)
+    if (this.audio.isRunning) {
+      for (const param of this.paramDefs) {
+        if (this.paramModes[param.name] === 'audio' && param.audioSource) {
+          const audioValue = features[param.audioSource] || 0;
+          const mappedValue = param.min + audioValue * (param.max - param.min);
+          param.value = mappedValue;
+          this.renderer.setParam(param.name, mappedValue);
 
-        // Update UI
-        const slider = document.getElementById(`slider-${param.name}`);
-        const valueDisplay = document.getElementById(`value-${param.name}`);
-        if (slider) slider.value = mappedValue;
-        if (valueDisplay) valueDisplay.textContent = mappedValue.toFixed(2);
+          // Update UI
+          const slider = document.getElementById(`slider-${param.name}`);
+          const valueDisplay = document.getElementById(`value-${param.name}`);
+          if (slider) slider.value = mappedValue;
+          if (valueDisplay) valueDisplay.textContent = mappedValue.toFixed(2);
+        }
       }
     }
 
