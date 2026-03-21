@@ -247,7 +247,7 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
 
 ```
 ┌─────────────────────────────────────────────────────┐
-│  ILLUSIO                          [MODE: HYBRID ▾]  │
+│  ILLUDE                           [MODE: HYBRID ▾]  │
 ├──────────────┬──────────────────────────────────────┤
 │              │                                      │
 │  SHADERS     │                                      │
