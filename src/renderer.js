@@ -11,6 +11,18 @@ const VERTEX_SHADER = `
   }
 `;
 
+// All possible uniforms across all shaders
+const UNIFORM_NAMES = [
+  // Standard
+  'resolution', 'time',
+  // Radial shader
+  'k', 'phase', 'spiralTightness', 'contrast',
+  // Moiré shader
+  'theta1', 'theta2', 'phi1', 'phi2', 'sharpness',
+  // Audio features
+  'rms', 'centroid', 'bass', 'mid', 'high',
+];
+
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -25,23 +37,17 @@ export class Renderer {
     this.isRunning = false;
     this.animationId = null;
 
-    // Parameters with defaults (midpoint of ranges)
-    this.params = {
-      k: 15,
-      phase: 0,
-      spiralTightness: 6,
-      contrast: 0.5,
-    };
+    // Dynamic parameters (set by main.js)
+    this.params = {};
 
     // Audio features (updated externally)
     this.audioFeatures = {
       rms: 0,
       centroid: 0,
       bass: 0,
+      mid: 0,
+      high: 0,
     };
-
-    // Phase velocity (controlled by RMS)
-    this.phaseVelocity = 1.0;
 
     this.init();
   }
@@ -50,7 +56,6 @@ export class Renderer {
    * Initialize WebGL context
    */
   init() {
-    // Get WebGL context
     this.gl = this.canvas.getContext('webgl', {
       alpha: false,
       antialias: false,
@@ -61,10 +66,7 @@ export class Renderer {
       throw new Error('WebGL not supported');
     }
 
-    // Create fullscreen quad geometry
     this.createQuad();
-
-    // Handle resize
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -74,21 +76,14 @@ export class Renderer {
    */
   createQuad() {
     const gl = this.gl;
-
-    // Two triangles forming a quad covering clip space
     const vertices = new Float32Array([
-      -1, -1,
-       1, -1,
-      -1,  1,
-      -1,  1,
-       1, -1,
-       1,  1,
+      -1, -1,  1, -1,  -1, 1,
+      -1,  1,  1, -1,   1, 1,
     ]);
 
     const buffer = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-
     this.quadBuffer = buffer;
   }
 
@@ -111,20 +106,6 @@ export class Renderer {
   }
 
   /**
-   * Load and compile a fragment shader
-   */
-  async loadShader(shaderPath) {
-    // Fetch shader source
-    const response = await fetch(shaderPath);
-    if (!response.ok) {
-      throw new Error(`Failed to load shader: ${shaderPath}`);
-    }
-    this.shaderSource = await response.text();
-
-    this.compileProgram();
-  }
-
-  /**
    * Set fragment shader from string source
    */
   setShaderSource(source) {
@@ -138,16 +119,13 @@ export class Renderer {
   compileProgram() {
     const gl = this.gl;
 
-    // Delete old program if exists
     if (this.program) {
       gl.deleteProgram(this.program);
     }
 
-    // Compile shaders
     const vertexShader = this.compileShader(gl.VERTEX_SHADER, VERTEX_SHADER);
     const fragmentShader = this.compileShader(gl.FRAGMENT_SHADER, this.shaderSource);
 
-    // Link program
     const program = gl.createProgram();
     gl.attachShader(program, vertexShader);
     gl.attachShader(program, fragmentShader);
@@ -159,45 +137,33 @@ export class Renderer {
       throw new Error(`Program linking failed: ${error}`);
     }
 
-    // Clean up individual shaders
     gl.deleteShader(vertexShader);
     gl.deleteShader(fragmentShader);
 
     this.program = program;
     gl.useProgram(program);
 
-    // Set up vertex attribute
     const positionLoc = gl.getAttribLocation(program, 'a_position');
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
     gl.enableVertexAttribArray(positionLoc);
     gl.vertexAttribPointer(positionLoc, 2, gl.FLOAT, false, 0, 0);
 
-    // Cache uniform locations
     this.cacheUniforms();
   }
 
   /**
-   * Cache uniform locations for performance
+   * Cache uniform locations for all possible uniforms
    */
   cacheUniforms() {
     const gl = this.gl;
+    this.uniforms = {};
 
-    // Standard uniforms
-    this.uniforms = {
-      resolution: gl.getUniformLocation(this.program, 'u_resolution'),
-      time: gl.getUniformLocation(this.program, 'u_time'),
-
-      // Shader parameters
-      k: gl.getUniformLocation(this.program, 'u_k'),
-      phase: gl.getUniformLocation(this.program, 'u_phase'),
-      spiralTightness: gl.getUniformLocation(this.program, 'u_spiralTightness'),
-      contrast: gl.getUniformLocation(this.program, 'u_contrast'),
-
-      // Audio features
-      rms: gl.getUniformLocation(this.program, 'u_rms'),
-      centroid: gl.getUniformLocation(this.program, 'u_centroid'),
-      bass: gl.getUniformLocation(this.program, 'u_bass'),
-    };
+    for (const name of UNIFORM_NAMES) {
+      const loc = gl.getUniformLocation(this.program, `u_${name}`);
+      if (loc !== null) {
+        this.uniforms[name] = loc;
+      }
+    }
   }
 
   /**
@@ -217,16 +183,14 @@ export class Renderer {
    * Update a parameter value
    */
   setParam(name, value) {
-    if (name in this.params) {
-      this.params[name] = value;
-    }
+    this.params[name] = value;
   }
 
   /**
    * Update audio features from the audio pipeline
    */
   setAudioFeatures(features) {
-    this.audioFeatures = { ...features };
+    this.audioFeatures = { ...this.audioFeatures, ...features };
   }
 
   /**
@@ -261,30 +225,51 @@ export class Renderer {
     const deltaTime = (now - this.lastFrame) / 1000;
     this.lastFrame = now;
 
-    // Update phase based on RMS (louder = faster spin)
-    const baseVelocity = 0.5;
-    const rmsBoost = this.audioFeatures.rms * 3.0;
-    this.params.phase += (baseVelocity + rmsBoost) * deltaTime;
+    // Animate phases based on audio
+    // Radial shader: single phase
+    if ('phase' in this.params) {
+      const baseVelocity = 0.5;
+      const rmsBoost = this.audioFeatures.rms * 3.0;
+      this.params.phase += (baseVelocity + rmsBoost) * deltaTime;
+    }
 
-    // Set uniforms
-    gl.uniform2f(this.uniforms.resolution, this.canvas.width, this.canvas.height);
-    gl.uniform1f(this.uniforms.time, (now - this.startTime) / 1000);
+    // Moiré shader: two phases moving at different speeds
+    if ('phi1' in this.params) {
+      const baseVelocity = 0.3;
+      const rmsBoost = this.audioFeatures.rms * 2.0;
+      this.params.phi1 += (baseVelocity + rmsBoost) * deltaTime;
+    }
+    if ('phi2' in this.params) {
+      const baseVelocity = -0.2; // Opposite direction for interference
+      const midBoost = (this.audioFeatures.mid || 0) * 2.5;
+      this.params.phi2 += (baseVelocity - midBoost) * deltaTime;
+    }
 
-    // Shader parameters
-    gl.uniform1f(this.uniforms.k, this.params.k);
-    gl.uniform1f(this.uniforms.phase, this.params.phase);
-    gl.uniform1f(this.uniforms.spiralTightness, this.params.spiralTightness);
-    gl.uniform1f(this.uniforms.contrast, this.params.contrast);
+    // Set standard uniforms
+    if (this.uniforms.resolution) {
+      gl.uniform2f(this.uniforms.resolution, this.canvas.width, this.canvas.height);
+    }
+    if (this.uniforms.time) {
+      gl.uniform1f(this.uniforms.time, (now - this.startTime) / 1000);
+    }
 
-    // Audio features
-    gl.uniform1f(this.uniforms.rms, this.audioFeatures.rms);
-    gl.uniform1f(this.uniforms.centroid, this.audioFeatures.centroid);
-    gl.uniform1f(this.uniforms.bass, this.audioFeatures.bass);
+    // Set all parameter uniforms
+    for (const [name, value] of Object.entries(this.params)) {
+      if (this.uniforms[name] !== undefined) {
+        gl.uniform1f(this.uniforms[name], value);
+      }
+    }
+
+    // Set audio feature uniforms
+    for (const [name, value] of Object.entries(this.audioFeatures)) {
+      if (this.uniforms[name] !== undefined) {
+        gl.uniform1f(this.uniforms[name], value);
+      }
+    }
 
     // Draw
     gl.drawArrays(gl.TRIANGLES, 0, 6);
 
-    // Next frame
     this.animationId = requestAnimationFrame(this.render);
   };
 }

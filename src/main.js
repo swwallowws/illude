@@ -6,23 +6,27 @@
 import { Renderer } from './renderer.js';
 import { AudioPipeline } from './audio.js';
 
-// Radial shader source (embedded for simplicity)
-const RADIAL_SHADER = `
+// =============================================================================
+// SHADER DEFINITIONS
+// =============================================================================
+
+const SHADERS = {
+  radial: {
+    name: 'Radial Sine Grating',
+    source: `
 precision highp float;
 
 uniform vec2 u_resolution;
 uniform float u_time;
 
-// Shader parameters
-uniform float u_k;              // Ring density (spatial frequency) [1-30]
-uniform float u_phase;          // Drives perceived rotation [continuous]
-uniform float u_spiralTightness; // Number of spiral arms (integer for seamless) [0-12]
-uniform float u_contrast;       // Luminance amplitude [0-1]
+uniform float u_k;
+uniform float u_phase;
+uniform float u_spiralTightness;
+uniform float u_contrast;
 
-// Audio-reactive uniforms
-uniform float u_rms;            // RMS amplitude [0-1]
-uniform float u_centroid;       // Spectral centroid [0-1]
-uniform float u_bass;           // Bass band energy [0-1]
+uniform float u_rms;
+uniform float u_centroid;
+uniform float u_bass;
 
 #define PI 3.14159265359
 #define TAU 6.28318530718
@@ -33,33 +37,16 @@ vec3 hsv2rgb(vec3 c) {
     return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
 }
 
-// Attempt at Rotating Snakes asymmetric luminance profile for peripheral drift illusion
-// Classic sequence: black -> dark blue -> white -> yellow -> black
-// Creates asymmetric sawtooth-like profile that triggers illusory motion
 float peripheralDriftProfile(float t) {
-    // t is 0-1, we create 4 distinct bands with asymmetric transitions
     t = fract(t);
-
-    // Asymmetric luminance: fast rise, slow fall (or vice versa)
-    // This timing difference is what creates the illusion
-    float saw = t;
-
-    // Sharpen into distinct bands while keeping asymmetry
-    // 4 bands: dark, medium-dark, light, medium-light
     float bands = floor(t * 4.0) / 4.0;
     float within = fract(t * 4.0);
-
-    // Smooth but asymmetric transition within each band
-    float asymmetric = pow(within, 0.7); // Faster rise than fall
-
+    float asymmetric = pow(within, 0.7);
     return bands + asymmetric * 0.25;
 }
 
-// Rotating snakes color palette
 vec3 rotatingSnakesColor(float t) {
     t = fract(t);
-
-    // 4-phase color cycle: black -> blue -> white -> yellow
     vec3 black = vec3(0.0, 0.0, 0.0);
     vec3 blue = vec3(0.1, 0.2, 0.5);
     vec3 white = vec3(1.0, 1.0, 1.0);
@@ -77,71 +64,129 @@ vec3 rotatingSnakesColor(float t) {
 }
 
 void main() {
-    // Normalized coordinates centered at origin, aspect-corrected
     vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / min(u_resolution.x, u_resolution.y);
-
-    // Polar coordinates
     float r = length(uv);
     float theta = atan(uv.y, uv.x);
 
-    // Audio-reactive parameter modulation
     float k = u_k + u_centroid * 10.0;
-
-    // Spiral arms - round to integer for seamless wrapping at theta discontinuity
-    // (audio modulation happens in JS, not here)
     float spiralArms = floor(u_spiralTightness + 0.5);
 
-    // Core pattern: radial rings + spiral arms
-    // Using fract() for smooth 0-1 range, avoiding sin() discontinuities
     float radialComponent = k * r - u_phase / TAU;
     float spiralComponent = spiralArms * theta / TAU;
-
-    // Combined pattern value (0-1 range, wrapping smoothly)
     float t = fract(radialComponent + spiralComponent);
 
-    // Choose between pure sine (smooth) and peripheral drift (illusory)
-    // Mix based on contrast - higher contrast = more illusory character
     float sinePattern = sin(t * TAU) * 0.5 + 0.5;
     float driftPattern = peripheralDriftProfile(t);
-
     float pattern = mix(sinePattern, driftPattern, u_contrast);
 
-    // Color: grayscale for classic illusion, or rotating snakes palette
     vec3 gray = vec3(pattern);
     vec3 snakes = rotatingSnakesColor(t);
-
-    // Use RMS to blend between grayscale and color
-    // Silent = grayscale (stronger illusion), loud = colorful
     vec3 color = mix(gray, snakes, u_rms * 0.7);
 
-    // Vignette
     float vignette = 1.0 - smoothstep(0.5, 1.2, r);
     color *= vignette;
-
-    // Subtle brightness pulse with audio
     color *= 0.9 + u_rms * 0.2;
 
     gl_FragColor = vec4(color, 1.0);
 }
-`;
+`,
+    params: [
+      { name: 'k', label: 'Ring Density', min: 1, max: 30, value: 15, audioSource: 'centroid' },
+      { name: 'spiralTightness', label: 'Spiral Arms', min: 2, max: 12, value: 6, audioSource: 'bass' },
+      { name: 'contrast', label: 'Illusion Mix', min: 0, max: 1, value: 0.5, audioSource: 'rms' },
+    ],
+    // Phase is handled specially in the renderer
+    hasPhase: true,
+  },
+
+  moire: {
+    name: 'Moiré Interference',
+    source: `
+precision highp float;
+
+uniform vec2 u_resolution;
+uniform float u_time;
+
+uniform float u_k;
+uniform float u_theta1;
+uniform float u_theta2;
+uniform float u_phi1;
+uniform float u_phi2;
+uniform float u_sharpness;
+
+uniform float u_rms;
+uniform float u_centroid;
+uniform float u_bass;
+uniform float u_mid;
+uniform float u_high;
+
+#define PI 3.14159265359
+#define TAU 6.28318530718
+
+vec3 hsv2rgb(vec3 c) {
+    vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
+    vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
+    return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
+}
+
+void main() {
+    vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / min(u_resolution.x, u_resolution.y);
+    uv *= 2.0;
+
+    // Two linear gratings at different angles
+    float wave1 = sin(u_k * (uv.x * cos(u_theta1) + uv.y * sin(u_theta1)) + u_phi1);
+    float wave2 = sin(u_k * (uv.x * cos(u_theta2) + uv.y * sin(u_theta2)) + u_phi2);
+
+    // Blend between sine (0) and square (1) based on sharpness
+    float g1 = mix(wave1, sign(wave1), u_sharpness);
+    float g2 = mix(wave2, sign(wave2), u_sharpness);
+
+    // Moiré interference pattern
+    float field = g1 * g2;
+    float luminance = field * 0.5 + 0.5;
+
+    // Color based on angle difference
+    float angleDiff = abs(u_theta1 - u_theta2);
+    float hue = angleDiff / PI + u_time * 0.02;
+    float saturation = 0.1 + (u_mid + u_high) * 0.3;
+
+    vec3 color = hsv2rgb(vec3(hue, saturation, luminance));
+
+    // Vignette
+    float r = length(uv) / 2.0;
+    float vignette = 1.0 - smoothstep(0.6, 1.4, r);
+    color *= vignette;
+
+    // Brightness pulse with audio
+    color *= 0.85 + u_rms * 0.3;
+
+    gl_FragColor = vec4(color, 1.0);
+}
+`,
+    params: [
+      { name: 'k', label: 'Grating Frequency', min: 5, max: 50, value: 25, audioSource: 'high' },
+      { name: 'theta1', label: 'Angle 1', min: 0, max: 3.14159, value: 0.5, audioSource: 'bass' },
+      { name: 'theta2', label: 'Angle 2', min: 0, max: 3.14159, value: 1.2, audioSource: 'mid' },
+      { name: 'phi1', label: 'Phase 1', min: -3, max: 3, value: 0, audioSource: null },
+      { name: 'phi2', label: 'Phase 2', min: -3, max: 3, value: 0, audioSource: null },
+      { name: 'sharpness', label: 'Sharpness', min: 0, max: 1, value: 0.5, audioSource: 'flux' },
+    ],
+    hasPhase: false, // Moiré uses phi1/phi2 instead
+  },
+};
+
+// =============================================================================
+// MAIN APPLICATION
+// =============================================================================
 
 class Illude {
   constructor() {
     this.renderer = null;
     this.audio = null;
+    this.currentShader = 'radial';
 
-    // Parameter definitions (initial values at midpoint of range)
-    this.paramDefs = [
-      { name: 'k', label: 'Ring Density', min: 1, max: 30, value: 15, audioSource: 'centroid' },
-      { name: 'spiralTightness', label: 'Spiral Arms', min: 2, max: 12, value: 6, audioSource: 'bass' },
-      { name: 'contrast', label: 'Illusion Mix', min: 0, max: 1, value: 0.5, audioSource: 'rms' },
-    ];
-
-    // Parameter modes (manual or audio-driven) - start with audio for params that support it
+    // Parameter modes (manual or audio-driven)
     this.paramModes = {};
-    this.paramDefs.forEach(p => {
-      this.paramModes[p.name] = p.audioSource ? 'audio' : 'manual';
-    });
 
     // Audio sensitivity (gain multiplier)
     this.sensitivity = 1.0;
@@ -149,26 +194,66 @@ class Illude {
     this.init();
   }
 
+  get shaderDef() {
+    return SHADERS[this.currentShader];
+  }
+
+  get paramDefs() {
+    return this.shaderDef.params;
+  }
+
   async init() {
-    // Initialize renderer
     const canvas = document.getElementById('gl-canvas');
     this.renderer = new Renderer(canvas);
-    this.renderer.setShaderSource(RADIAL_SHADER);
-
-    // Initialize audio pipeline
     this.audio = new AudioPipeline();
 
-    // Set up UI
+    // Initialize with first shader
+    this.switchShader('radial');
+
     this.setupUI();
-
-    // Start render loop
     this.renderer.start();
-
-    // Start main loop
     this.loop();
   }
 
+  switchShader(shaderId) {
+    if (!SHADERS[shaderId]) return;
+
+    this.currentShader = shaderId;
+    const shader = SHADERS[shaderId];
+
+    // Compile new shader
+    this.renderer.setShaderSource(shader.source);
+
+    // Reset parameter modes for new shader
+    this.paramModes = {};
+    shader.params.forEach(p => {
+      this.paramModes[p.name] = p.audioSource ? 'audio' : 'manual';
+    });
+
+    // Sync initial values to renderer
+    shader.params.forEach(p => {
+      this.renderer.setParam(p.name, p.value);
+    });
+
+    // Rebuild parameter UI
+    this.buildParamUI();
+
+    // Update shader buttons
+    document.querySelectorAll('.shader-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.shader === shaderId);
+    });
+  }
+
   setupUI() {
+    // Shader selection buttons
+    document.querySelectorAll('.shader-btn').forEach(btn => {
+      const shaderId = btn.dataset.shader;
+      if (SHADERS[shaderId]) {
+        btn.disabled = false;
+        btn.addEventListener('click', () => this.switchShader(shaderId));
+      }
+    });
+
     // Audio button
     const audioBtn = document.getElementById('start-audio');
     audioBtn.addEventListener('click', async () => {
@@ -205,19 +290,12 @@ class Illude {
     toggleAllBtn.addEventListener('click', () => {
       this.toggleAllModes();
     });
-
-    // Sync initial parameter values to renderer
-    for (const param of this.paramDefs) {
-      this.renderer.setParam(param.name, param.value);
-    }
   }
 
   toggleAllModes() {
-    // Check if any param is in audio mode
     const anyAudio = this.paramDefs.some(p => p.audioSource && this.paramModes[p.name] === 'audio');
     const newMode = anyAudio ? 'manual' : 'audio';
 
-    // Set all audio-capable params to the new mode
     for (const param of this.paramDefs) {
       if (param.audioSource) {
         this.paramModes[param.name] = newMode;
@@ -234,7 +312,6 @@ class Illude {
       }
     }
 
-    // Update toggle button
     const toggleAllBtn = document.getElementById('toggle-all-modes');
     toggleAllBtn.textContent = newMode === 'audio' ? 'ALL A' : 'ALL M';
     toggleAllBtn.classList.toggle('manual', newMode === 'manual');
@@ -242,8 +319,6 @@ class Illude {
 
   buildParamUI() {
     const container = document.getElementById('params-section');
-
-    // Keep the section header (contains title + toggle button)
     const header = container.querySelector('.section-header');
     container.innerHTML = '';
     if (header) container.appendChild(header);
@@ -274,7 +349,6 @@ class Illude {
       `;
       container.appendChild(row);
 
-      // Slider event
       const slider = row.querySelector(`#slider-${param.name}`);
       slider.addEventListener('input', (e) => {
         const value = parseFloat(e.target.value);
@@ -283,7 +357,6 @@ class Illude {
         document.getElementById(`value-${param.name}`).textContent = value.toFixed(2);
       });
 
-      // Mode toggle event (only for params with audio source)
       const modeBtn = row.querySelector(`#mode-${param.name}`);
       if (modeBtn) {
         modeBtn.addEventListener('click', () => {
@@ -294,7 +367,6 @@ class Illude {
           slider.classList.toggle('audio-driven', this.paramModes[paramName] === 'audio');
         });
 
-        // Set initial state
         if (this.paramModes[param.name] === 'audio') {
           modeBtn.classList.add('audio');
           slider.classList.add('audio-driven');
@@ -304,13 +376,10 @@ class Illude {
   }
 
   loop = () => {
-    // Analyze audio if running
     let features = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0 };
 
     if (this.audio.isRunning) {
       const raw = this.audio.analyze();
-
-      // Apply sensitivity gain (clamped to 0-1)
       features = {
         rms: Math.min(1, raw.rms * this.sensitivity),
         bass: Math.min(1, raw.bass * this.sensitivity),
@@ -320,36 +389,32 @@ class Illude {
         flux: Math.min(1, raw.flux * this.sensitivity),
       };
 
-      // Update audio meter (shows amplified signal)
       const meterFill = document.getElementById('audio-meter-fill');
       meterFill.style.width = `${features.rms * 100}%`;
     }
 
-    // Build filtered features based on per-param toggles
-    const filteredFeatures = { rms: 0, centroid: 0, bass: 0 };
-
-    // Check which audio sources are enabled via M/A toggles
+    // Build filtered features for shader
+    const filteredFeatures = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0 };
     const enabledSources = new Set();
+
     for (const param of this.paramDefs) {
       if (this.paramModes[param.name] === 'audio' && param.audioSource) {
         enabledSources.add(param.audioSource);
       }
     }
 
-    // RMS passes through for phase velocity if any audio param is enabled
     if (enabledSources.size > 0) {
       filteredFeatures.rms = features.rms;
     }
-    if (enabledSources.has('centroid')) {
-      filteredFeatures.centroid = features.centroid;
-    }
-    if (enabledSources.has('bass')) {
-      filteredFeatures.bass = features.bass;
+    for (const source of ['centroid', 'bass', 'mid', 'high']) {
+      if (enabledSources.has(source)) {
+        filteredFeatures[source] = features[source];
+      }
     }
 
     this.renderer.setAudioFeatures(filteredFeatures);
 
-    // Update audio-driven parameters (only when mic is active)
+    // Update audio-driven parameters
     if (this.audio.isRunning) {
       for (const param of this.paramDefs) {
         if (this.paramModes[param.name] === 'audio' && param.audioSource) {
@@ -358,7 +423,6 @@ class Illude {
           param.value = mappedValue;
           this.renderer.setParam(param.name, mappedValue);
 
-          // Update UI
           const slider = document.getElementById(`slider-${param.name}`);
           const valueDisplay = document.getElementById(`value-${param.name}`);
           if (slider) slider.value = mappedValue;
@@ -371,7 +435,6 @@ class Illude {
   };
 }
 
-// Start the application
 window.addEventListener('DOMContentLoaded', () => {
   window.illude = new Illude();
 });
