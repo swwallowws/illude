@@ -6,56 +6,73 @@ precision highp float;
 uniform vec2 u_resolution;
 uniform float u_time;
 
-// Shader parameters
-uniform float u_k;              // Ring density (spatial frequency) [1-30]
-uniform float u_phase;          // Drives perceived rotation [continuous]
-uniform float u_spiralTightness; // 0 = pure rings, TAU = tight spiral [0-TAU]
-uniform float u_contrast;       // Luminance amplitude [0-1]
+uniform float u_k;
+uniform float u_phase;
+uniform float u_spiralTightness;
+uniform float u_contrast;
 
-// Audio-reactive uniforms
-uniform float u_rms;            // RMS amplitude [0-1]
-uniform float u_centroid;       // Spectral centroid [0-1]
-uniform float u_bass;           // Bass band energy [0-1]
+uniform float u_rms;
+uniform float u_centroid;
+uniform float u_bass;
 
 #define PI 3.14159265359
 #define TAU 6.28318530718
 
-// HSV to RGB conversion
 vec3 hsv2rgb(vec3 c) {
     vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
     vec3 p = abs(fract(c.xxx + K.xyz) * 6.0 - K.www);
     return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
 }
 
-void main() {
-    // Normalized coordinates centered at origin, aspect-corrected
-    vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / min(u_resolution.x, u_resolution.y);
+float peripheralDriftProfile(float t) {
+    t = fract(t);
+    float bands = floor(t * 4.0) / 4.0;
+    float within = fract(t * 4.0);
+    float asymmetric = pow(within, 0.7);
+    return bands + asymmetric * 0.25;
+}
 
-    // Polar coordinates
+vec3 rotatingSnakesColor(float t) {
+    t = fract(t);
+    vec3 black = vec3(0.0, 0.0, 0.0);
+    vec3 blue = vec3(0.1, 0.2, 0.5);
+    vec3 white = vec3(1.0, 1.0, 1.0);
+    vec3 yellow = vec3(0.9, 0.85, 0.3);
+
+    if (t < 0.25) {
+        return mix(black, blue, t * 4.0);
+    } else if (t < 0.5) {
+        return mix(blue, white, (t - 0.25) * 4.0);
+    } else if (t < 0.75) {
+        return mix(white, yellow, (t - 0.5) * 4.0);
+    } else {
+        return mix(yellow, black, (t - 0.75) * 4.0);
+    }
+}
+
+void main() {
+    vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / min(u_resolution.x, u_resolution.y);
     float r = length(uv);
     float theta = atan(uv.y, uv.x);
 
-    // Core radial sine grating formula
-    // sin(k * r - phase + spiralTightness * theta)
-    float pattern = sin(u_k * r * TAU - u_phase + u_spiralTightness * theta);
+    float k = u_k + u_centroid * 10.0;
+    float spiralArms = floor(u_spiralTightness + 0.5);
 
-    // Apply contrast
-    pattern = pattern * u_contrast;
+    float radialComponent = k * r - u_phase / TAU;
+    float spiralComponent = spiralArms * theta / TAU;
+    float t = fract(radialComponent + spiralComponent);
 
-    // Map to grayscale with slight offset for visibility
-    float luminance = 0.5 + 0.5 * pattern;
+    float sinePattern = sin(t * TAU) * 0.5 + 0.5;
+    float driftPattern = peripheralDriftProfile(t);
+    float pattern = mix(sinePattern, driftPattern, u_contrast);
 
-    // Optional: Add subtle color based on angle for visual interest
-    // The base illusion works best in grayscale, but we can add
-    // very subtle hue variation
-    float hue = theta / TAU + 0.5; // Map angle to [0, 1]
-    float saturation = 0.05; // Very subtle
+    vec3 gray = vec3(pattern);
+    vec3 snakes = rotatingSnakesColor(t);
+    vec3 color = mix(gray, snakes, u_rms * 0.7);
 
-    vec3 color = hsv2rgb(vec3(hue, saturation, luminance));
-
-    // Vignette effect - darken edges
     float vignette = 1.0 - smoothstep(0.5, 1.2, r);
     color *= vignette;
+    color *= 0.9 + u_rms * 0.2;
 
     gl_FragColor = vec4(color, 1.0);
 }
