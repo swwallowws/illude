@@ -308,6 +308,14 @@
       align-items: center;
       gap: 8px;
       padding: 4px 0;
+      border-left: 2px solid transparent;
+      padding-left: 6px;
+      margin-left: -8px;
+    }
+
+    .layer-row.editing {
+      border-left-color: #9a4aff;
+      background: rgba(154, 74, 255, 0.1);
     }
 
     .layer-name {
@@ -317,6 +325,15 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
+      cursor: pointer;
+    }
+
+    .layer-name:hover {
+      color: #fff;
+    }
+
+    .layer-row.editing .layer-name {
+      color: #9a4aff;
     }
 
     .layer-opacity {

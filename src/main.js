@@ -25,6 +25,7 @@ class Illude {
     this.mixingEnabled = false;
     this.activeLayers = []; // Array of { shaderId, opacity }
     this.blendMode = 0; // 0=add, 1=multiply, 2=screen, 3=overlay
+    this.editingLayerIndex = 0; // Which layer's params are being edited
 
     // Parameter state
     this.paramModes = {};
@@ -35,11 +36,22 @@ class Illude {
   }
 
   get shaderDef() {
+    if (this.mixingEnabled && this.activeLayers.length > 0) {
+      const layer = this.activeLayers[this.editingLayerIndex];
+      return layer ? this.shaders[layer.shaderId] : null;
+    }
     return this.shaders[this.currentShader];
   }
 
   get paramDefs() {
     return this.shaderDef?.params || [];
+  }
+
+  get editingShaderId() {
+    if (this.mixingEnabled && this.activeLayers.length > 0) {
+      return this.activeLayers[this.editingLayerIndex]?.shaderId;
+    }
+    return this.currentShader;
   }
 
   async init() {
@@ -126,15 +138,20 @@ class Illude {
       // Start with current shader as first layer
       if (this.activeLayers.length === 0) {
         this.activeLayers = [{ shaderId: this.currentShader, opacity: 1.0 }];
+        this.editingLayerIndex = 0;
       }
+
+      // Initialize param modes for editing layer
+      this.selectLayerForEditing(this.editingLayerIndex);
       this.updateMixingState();
     } else {
       mixToggle.textContent = 'MIX OFF';
       mixToggle.classList.remove('active');
       mixControls.style.display = 'none';
 
-      // Return to single shader mode
-      this.switchShader(this.currentShader);
+      // Return to single shader mode with the first layer's shader
+      const shaderId = this.activeLayers[0]?.shaderId || this.currentShader;
+      this.switchShader(shaderId);
     }
 
     this.updateShaderButtons();
@@ -151,9 +168,20 @@ class Illude {
     if (existingIndex >= 0) {
       // Remove layer
       this.activeLayers.splice(existingIndex, 1);
+
+      // Adjust editing index if needed
+      if (this.editingLayerIndex >= this.activeLayers.length) {
+        this.editingLayerIndex = Math.max(0, this.activeLayers.length - 1);
+      }
+
+      // Update param modes for new editing layer
+      if (this.activeLayers.length > 0) {
+        this.selectLayerForEditing(this.editingLayerIndex);
+      }
     } else if (this.activeLayers.length < 4) {
-      // Add layer
+      // Add layer and select it for editing
       this.activeLayers.push({ shaderId, opacity: 1.0 });
+      this.selectLayerForEditing(this.activeLayers.length - 1);
     }
 
     this.updateMixingState();
@@ -194,15 +222,24 @@ class Illude {
 
     container.innerHTML = '';
 
-    for (const layer of this.activeLayers) {
+    for (let i = 0; i < this.activeLayers.length; i++) {
+      const layer = this.activeLayers[i];
       const shader = this.shaders[layer.shaderId];
+      const isEditing = i === this.editingLayerIndex;
+
       const row = document.createElement('div');
-      row.className = 'layer-row';
+      row.className = 'layer-row' + (isEditing ? ' editing' : '');
       row.innerHTML = `
         <span class="layer-name">${shader.name}</span>
         <input type="range" class="layer-opacity" min="0" max="1" step="0.05" value="${layer.opacity}">
         <span class="layer-opacity-value">${(layer.opacity * 100).toFixed(0)}%</span>
       `;
+
+      // Click layer name to edit its params
+      const nameEl = row.querySelector('.layer-name');
+      nameEl.addEventListener('click', () => {
+        this.selectLayerForEditing(i);
+      });
 
       const slider = row.querySelector('.layer-opacity');
       const valueDisplay = row.querySelector('.layer-opacity-value');
@@ -217,6 +254,25 @@ class Illude {
 
     if (this.activeLayers.length === 0) {
       container.innerHTML = '<div class="layer-empty">Click shaders to add layers</div>';
+    }
+  }
+
+  selectLayerForEditing(index) {
+    if (index >= 0 && index < this.activeLayers.length) {
+      this.editingLayerIndex = index;
+      const layer = this.activeLayers[index];
+
+      // Reset param modes for the new layer
+      this.paramModes = {};
+      this.paramSensitivity = {};
+      const shader = this.shaders[layer.shaderId];
+      shader.params.forEach(p => {
+        this.paramModes[p.name] = p.audioSource ? 'audio' : 'manual';
+        this.paramSensitivity[p.name] = 1.0;
+      });
+
+      this.buildLayerUI();
+      this.buildParamUI();
     }
   }
 
