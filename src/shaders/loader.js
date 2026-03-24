@@ -3,7 +3,7 @@
  * Fetches GLSL files and combines them with config metadata
  */
 
-import { SHADER_CONFIG, SHADER_ORDER } from './config.js';
+import { SHADER_CONFIG, SHADER_ORDER, DISTORT_SOURCES } from './config.js';
 
 const SHADER_BASE_PATH = 'src/shaders/';
 
@@ -38,10 +38,24 @@ export async function loadShaders() {
         displaySource = await loadGLSL(config.displayFile);
       }
 
+      // Load field output shader if available (for distort mode source)
+      let fieldSource = null;
+      if (config.fieldFile) {
+        fieldSource = await loadGLSL(config.fieldFile);
+      }
+
+      // Load distortable shader if available (for distort mode target)
+      let distortableSource = null;
+      if (config.distortableFile) {
+        distortableSource = await loadGLSL(config.distortableFile);
+      }
+
       shaders[id] = {
         ...config,
         source,
         displaySource,
+        fieldSource,
+        distortableSource,
       };
     } catch (error) {
       console.error(`Failed to load shader "${id}":`, error);
@@ -49,6 +63,13 @@ export async function loadShaders() {
   }
 
   return shaders;
+}
+
+/**
+ * Get list of shaders that can be distortion sources
+ */
+export function getDistortSources() {
+  return DISTORT_SOURCES;
 }
 
 /**

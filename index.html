@@ -370,6 +370,121 @@
       font-style: italic;
       padding: 8px 0;
     }
+
+    /* Distort mode UI */
+    .mode-toggles {
+      display: flex;
+      gap: 6px;
+    }
+
+    #distort-toggle {
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #888;
+      padding: 6px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    #distort-toggle.active {
+      background: #3a2a1a;
+      border-color: #ff9a4a;
+      color: #ff9a4a;
+    }
+
+    #distort-controls {
+      display: none;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #222;
+    }
+
+    .distort-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .distort-row label {
+      font-size: 10px;
+      color: #888;
+      width: 55px;
+    }
+
+    .distort-row select {
+      flex: 1;
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #e0e0e0;
+      padding: 5px 8px;
+      font-family: inherit;
+      font-size: 10px;
+      border-radius: 4px;
+    }
+
+    .distort-row input[type="range"] {
+      -webkit-appearance: none;
+      flex: 1;
+      height: 4px;
+      background: #222;
+      border-radius: 2px;
+    }
+
+    .distort-row input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 12px;
+      height: 12px;
+      background: #ff9a4a;
+      border-radius: 50%;
+      cursor: pointer;
+    }
+
+    #distort-strength-value {
+      font-size: 10px;
+      color: #666;
+      width: 30px;
+      text-align: right;
+    }
+
+    .distort-edit-tabs {
+      display: flex;
+      gap: 4px;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #222;
+    }
+
+    .distort-tab {
+      flex: 1;
+      padding: 6px 8px;
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #888;
+      font-size: 9px;
+      font-family: inherit;
+      border-radius: 4px;
+      cursor: pointer;
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .distort-tab:hover {
+      background: #222;
+      color: #aaa;
+    }
+
+    .distort-tab.active {
+      background: #3a2a1a;
+      border-color: #ff9a4a;
+      color: #ff9a4a;
+    }
   </style>
 </head>
 <body>
@@ -380,13 +495,22 @@
     <div class="section">
       <div class="section-header">
         <div class="section-title">Shaders</div>
-        <button id="mix-toggle">MIX OFF</button>
+        <div class="mode-toggles">
+          <button id="mix-toggle">MIX OFF</button>
+          <button id="distort-toggle">DISTORT OFF</button>
+        </div>
       </div>
       <button class="shader-btn active" data-shader="radial">Radial Sine Grating</button>
       <button class="shader-btn" data-shader="moire">Moiré Interference</button>
       <button class="shader-btn" data-shader="rxndiff">Reaction-Diffusion</button>
       <button class="shader-btn" data-shader="distortion">Geometric Distortion</button>
       <button class="shader-btn" data-shader="electric">Electric Field</button>
+
+      <div id="distort-controls">
+        <div id="distort-options">
+          <!-- Distort options injected by JS -->
+        </div>
+      </div>
 
       <div id="mix-controls">
         <select id="blend-mode" class="blend-select">

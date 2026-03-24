@@ -53,23 +53,29 @@ This mental model should guide all design decisions — naming conventions, UI l
 
 If the project outgrows the browser, shader logic ports directly to **wgpu** (Rust). The GLSL → WGSL translation is mechanical.
 
-### File Structure (suggested)
+### File Structure (current)
 
 ```
 illude/
 ├── index.html
 ├── src/
-│   ├── main.js              # entry point, mode switching
-│   ├── renderer.js          # WebGL context, render loop, uniform management
+│   ├── main.js              # entry point, UI, mode switching, param management
+│   ├── renderer.js          # WebGL context, render loop, mixing modes
 │   ├── audio.js             # Web Audio API pipeline, feature extraction
-│   ├── midi.js              # MIDI input, CC → parameter mapping
-│   ├── ui.js                # parameter panel, knobs, range limiters
 │   └── shaders/
-│       ├── common.glsl      # shared utilities (colorspaces, noise, etc.)
+│       ├── config.js        # shader metadata, params, audio mappings
+│       ├── loader.js        # runtime GLSL loading, shader registration
+│       ├── compositor.glsl  # layer blending (up to 4 layers)
 │       ├── radial.glsl      # Shader 1: Radial Sine Grating
+│       ├── radial-distortable.glsl  # distortable variant
 │       ├── moire.glsl       # Shader 2: Moiré Interference Field
-│       ├── rxndiff.glsl     # Shader 3: Reaction-Diffusion (Gray-Scott)
-│       └── distortion.glsl  # Shader 4 (later): Geometric Distortion Field
+│       ├── moire-distortable.glsl   # distortable variant
+│       ├── rxndiff.glsl     # Shader 3: Reaction-Diffusion (simulation)
+│       ├── rxndiff-display.glsl     # display shader for rxndiff
+│       ├── distortion.glsl  # Shader 4: Geometric Distortion Field
+│       ├── distortion-field.glsl    # displacement output variant
+│       ├── electric.glsl    # Shader 5: Electric Field
+│       └── electric-field.glsl      # displacement output variant
 ├── DESIGN.md                # this file
 └── README.md
 ```
@@ -312,20 +318,30 @@ Shaders that don't produce displacement output their color in RGB and 1.0 in A.
 
 ### Implementation Phases
 
-**Phase 1** (current): Layer mode only
-- Render active shaders to textures
-- Simple additive or alpha blending
-- UI: shader toggles + blend amount slider
+**Phase 1** ✅ COMPLETE: Layer mode
+- Render active shaders to framebuffer textures
+- Compositor blends up to 4 layers with blend modes (add, multiply, screen, overlay)
+- Per-layer opacity control
+- Click layer row to edit its parameters
+- Parameter modes (audio/manual) and sensitivity preserved per layer
 
-**Phase 2**: Distort mode
-- Field shaders output displacement vectors
-- Pattern shaders sample displacement texture
-- UI: source/target dropdowns for distortion routing
+**Phase 2** ✅ COMPLETE: Distort mode
+- Field shaders output displacement vectors (RG = direction, B = magnitude)
+- Distortable shaders sample displacement texture to warp UVs
+- Source shaders: Electric Field, Geometric Distortion
+- Target shaders: Radial, Moiré
+- UI: source/target dropdowns, strength slider, tabs to edit source or target params
+- Parameter modes preserved independently for source and target
 
-**Phase 3**: Modulate mode
+**Phase 3** (not started): Modulate mode
 - Scalar field sampling in parameter update loop
 - Per-parameter modulation source selection
 - UI: parameter → modulator mapping
+
+### Known Limitations
+
+- **Reaction-Diffusion in mixing modes**: Currently only works in single shader mode due to its ping-pong framebuffer simulation approach. Layer and Distort modes use simple single-pass rendering.
+- **Mode exclusivity**: Layer mode and Distort mode are mutually exclusive — enabling one disables the other.
 
 ---
 
@@ -404,9 +420,9 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
 
 ## Stretch Goals
 
-- **Shader mixing** — ✅ Architecture defined (see Shader Mixing Architecture section)
-  - Phase 1: Layer mode (blend active shaders)
-  - Phase 2: Distort mode (one shader warps another)
+- **Shader mixing** — ✅ Phases 1 & 2 implemented (see Shader Mixing Architecture section)
+  - ✅ Phase 1: Layer mode (blend active shaders with compositor)
+  - ✅ Phase 2: Distort mode (one shader warps another's UVs)
   - Phase 3: Modulate mode (shader output → parameter)
 - **Preset save/load** — snapshot full parameter state as JSON
 - **MIDI learn** — click any parameter, move a CC, it maps

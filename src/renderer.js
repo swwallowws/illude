@@ -24,6 +24,8 @@ const UNIFORM_NAMES = [
   'gridFreq', 'distortAmt', 'distortFreq', 'lineWidth',
   // Electric field shader
   'numCharges', 'chargeStrength', 'chargeSpread', 'fieldDecay', 'glowIntensity', 'motionSpeed',
+  // Distort mode
+  'displacement', 'distortStrength',
   // Audio features
   'rms', 'centroid', 'bass', 'mid', 'high', 'flux',
 ];
@@ -59,6 +61,16 @@ export class Renderer {
     this.compositorProgram = null;
     this.compositorUniforms = {};
     this.blendMode = 0;            // 0=add, 1=multiply, 2=screen, 3=overlay
+
+    // Distort mode
+    this.distortEnabled = false;
+    this.distortSourceId = null;   // Shader providing displacement field
+    this.distortTargetId = null;   // Shader being distorted
+    this.distortStrength = 0.1;    // How much to apply displacement
+    this.distortFramebuffer = null;
+    this.distortTexture = null;    // Displacement field texture
+    this.distortSourceParams = {}; // Params for the distort source shader
+    this.distortTargetParams = {}; // Params for the distort target shader
 
     // Render state
     this.startTime = performance.now();
@@ -205,8 +217,13 @@ export class Renderer {
 
   /**
    * Register a shader for use in mixing
+   * @param {string} shaderId - Unique shader identifier
+   * @param {string} source - Main fragment shader source
+   * @param {string} displaySource - Display shader for framebuffer-based shaders (optional)
+   * @param {string} fieldSource - Field output shader for distort mode source (optional)
+   * @param {string} distortableSource - Distortable shader for distort mode target (optional)
    */
-  registerShader(shaderId, source, displaySource = null) {
+  registerShader(shaderId, source, displaySource = null, fieldSource = null, distortableSource = null) {
     const gl = this.gl;
 
     // Clean up existing if any
@@ -214,6 +231,12 @@ export class Renderer {
       gl.deleteProgram(this.shaderPrograms[shaderId].main);
       if (this.shaderPrograms[shaderId].display) {
         gl.deleteProgram(this.shaderPrograms[shaderId].display);
+      }
+      if (this.shaderPrograms[shaderId].field) {
+        gl.deleteProgram(this.shaderPrograms[shaderId].field);
+      }
+      if (this.shaderPrograms[shaderId].distortable) {
+        gl.deleteProgram(this.shaderPrograms[shaderId].distortable);
       }
     }
 
@@ -228,14 +251,36 @@ export class Renderer {
       this.cacheUniforms(displayProgram, displayUniforms);
     }
 
+    // Field output shader (for shaders that can be distortion sources)
+    let fieldProgram = null;
+    let fieldUniforms = {};
+    if (fieldSource) {
+      fieldProgram = this.createProgram(fieldSource);
+      this.cacheUniforms(fieldProgram, fieldUniforms);
+    }
+
+    // Distortable shader (for shaders that can be distorted)
+    let distortableProgram = null;
+    let distortableUniforms = {};
+    if (distortableSource) {
+      distortableProgram = this.createProgram(distortableSource);
+      this.cacheUniforms(distortableProgram, distortableUniforms);
+    }
+
     this.shaderPrograms[shaderId] = {
       main: mainProgram,
       display: displayProgram,
+      field: fieldProgram,
+      distortable: distortableProgram,
       needsFramebuffer: displaySource !== null,
+      canDistort: fieldSource !== null,
+      canBeDistorted: distortableSource !== null,
     };
     this.shaderUniforms[shaderId] = {
       main: uniforms,
       display: displayUniforms,
+      field: fieldUniforms,
+      distortable: distortableUniforms,
     };
   }
 
@@ -249,6 +294,145 @@ export class Renderer {
 
   setBlendMode(mode) {
     this.blendMode = mode;
+  }
+
+  // =========================================================================
+  // DISTORT MODE
+  // =========================================================================
+
+  /**
+   * Enable distort mode with source and target shaders
+   * @param {string} sourceId - Shader ID providing the displacement field
+   * @param {string} targetId - Shader ID being distorted
+   */
+  enableDistort(sourceId, targetId) {
+    const sourceData = this.shaderPrograms[sourceId];
+    const targetData = this.shaderPrograms[targetId];
+
+    if (!sourceData?.canDistort) {
+      console.warn(`Shader "${sourceId}" cannot be a distortion source`);
+      return false;
+    }
+    if (!targetData?.canBeDistorted) {
+      console.warn(`Shader "${targetId}" cannot be distorted`);
+      return false;
+    }
+
+    this.distortEnabled = true;
+    this.distortSourceId = sourceId;
+    this.distortTargetId = targetId;
+    this.mixingEnabled = false; // Distort mode is separate from layer mixing
+
+    this.initDistortFramebuffer();
+    return true;
+  }
+
+  disableDistort() {
+    this.distortEnabled = false;
+    this.distortSourceId = null;
+    this.distortTargetId = null;
+    this.cleanupDistortFramebuffer();
+  }
+
+  setDistortStrength(strength) {
+    this.distortStrength = strength;
+  }
+
+  setDistortSourceParams(params) {
+    this.distortSourceParams = { ...params };
+  }
+
+  setDistortTargetParams(params) {
+    this.distortTargetParams = { ...params };
+  }
+
+  initDistortFramebuffer() {
+    const gl = this.gl;
+
+    this.cleanupDistortFramebuffer();
+
+    // Create texture for displacement field
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.canvas.width, this.canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.distortTexture = texture;
+
+    // Create framebuffer
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    this.distortFramebuffer = fb;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  cleanupDistortFramebuffer() {
+    const gl = this.gl;
+    if (this.distortFramebuffer) {
+      gl.deleteFramebuffer(this.distortFramebuffer);
+      this.distortFramebuffer = null;
+    }
+    if (this.distortTexture) {
+      gl.deleteTexture(this.distortTexture);
+      this.distortTexture = null;
+    }
+  }
+
+  /**
+   * Render in distort mode: source shader outputs displacement field,
+   * target shader samples it to warp its UVs
+   */
+  renderDistorted() {
+    const gl = this.gl;
+    const now = performance.now();
+
+    const sourceData = this.shaderPrograms[this.distortSourceId];
+    const targetData = this.shaderPrograms[this.distortTargetId];
+    const sourceUniforms = this.shaderUniforms[this.distortSourceId];
+    const targetUniforms = this.shaderUniforms[this.distortTargetId];
+
+    if (!sourceData?.field || !targetData?.distortable) {
+      console.error('Distort mode: missing field or distortable shader');
+      return;
+    }
+
+    // Pass 1: Render displacement field from source shader
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.distortFramebuffer);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.clearColor(0.5, 0.5, 0.0, 1.0); // 0.5 = no displacement
+    gl.clear(gl.COLOR_BUFFER_BIT);
+
+    this.useProgram(sourceData.field);
+    this.setUniformsForLayer(sourceUniforms.field, now, this.distortSourceParams);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+
+    // Pass 2: Render target shader with displacement
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+
+    this.useProgram(targetData.distortable);
+
+    // Bind displacement texture
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.distortTexture);
+
+    // Set displacement uniforms
+    const du = targetUniforms.distortable;
+    if (du.displacement !== undefined) {
+      gl.uniform1i(du.displacement, 0);
+    }
+    if (du.distortStrength !== undefined) {
+      gl.uniform1f(du.distortStrength, this.distortStrength);
+    }
+
+    // Set other uniforms
+    this.setUniformsForLayer(du, now, this.distortTargetParams);
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
 
   initLayerFramebuffers() {
@@ -422,6 +606,10 @@ export class Renderer {
       if (this.mixingEnabled && this.layerFramebuffers.length > 0) {
         this.initLayerFramebuffers();
       }
+
+      if (this.distortEnabled && this.distortFramebuffer) {
+        this.initDistortFramebuffer();
+      }
     }
   }
 
@@ -466,7 +654,9 @@ export class Renderer {
     // Animate phases
     this.animatePhases(deltaTime);
 
-    if (this.mixingEnabled && this.activeLayers.length > 0) {
+    if (this.distortEnabled) {
+      this.renderDistorted();
+    } else if (this.mixingEnabled && this.activeLayers.length > 0) {
       this.renderMixed();
     } else if (this.useFramebuffer) {
       this.renderWithFramebuffer();

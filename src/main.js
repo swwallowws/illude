@@ -5,7 +5,7 @@
 
 import { Renderer } from './renderer.js';
 import { AudioPipeline } from './audio.js';
-import { loadShaders, loadCompositor, getShaderOrder } from './shaders/loader.js';
+import { loadShaders, loadCompositor, getShaderOrder, getDistortSources } from './shaders/loader.js';
 
 // =============================================================================
 // MAIN APPLICATION
@@ -21,11 +21,22 @@ class Illude {
     // Single shader mode
     this.currentShader = 'radial';
 
-    // Mixing mode
+    // Mixing mode (Layer blend)
     this.mixingEnabled = false;
     this.activeLayers = []; // Array of { shaderId, opacity, paramModes, paramSensitivity }
     this.blendMode = 0; // 0=add, 1=multiply, 2=screen, 3=overlay
     this.editingLayerIndex = 0; // Which layer's params are being edited
+
+    // Distort mode
+    this.distortEnabled = false;
+    this.distortSourceId = null;  // Shader providing displacement field
+    this.distortTargetId = null;  // Shader being distorted
+    this.distortStrength = 0.1;
+    this.distortEditingSource = false; // false = editing target, true = editing source
+    this.distortSourceModes = {};      // paramModes for source shader
+    this.distortSourceSensitivity = {};
+    this.distortTargetModes = {};      // paramModes for target shader
+    this.distortTargetSensitivity = {};
 
     // Parameter state
     this.paramModes = {};
@@ -36,6 +47,11 @@ class Illude {
   }
 
   get shaderDef() {
+    if (this.distortEnabled) {
+      // In distort mode, show source or target shader params based on selection
+      const id = this.distortEditingSource ? this.distortSourceId : this.distortTargetId;
+      return this.shaders[id];
+    }
     if (this.mixingEnabled && this.activeLayers.length > 0) {
       const layer = this.activeLayers[this.editingLayerIndex];
       return layer ? this.shaders[layer.shaderId] : null;
@@ -48,6 +64,9 @@ class Illude {
   }
 
   get editingShaderId() {
+    if (this.distortEnabled) {
+      return this.distortEditingSource ? this.distortSourceId : this.distortTargetId;
+    }
     if (this.mixingEnabled && this.activeLayers.length > 0) {
       return this.activeLayers[this.editingLayerIndex]?.shaderId;
     }
@@ -62,9 +81,15 @@ class Illude {
     // Initialize mixing infrastructure
     await this.renderer.initMixing(this.compositorSource);
 
-    // Register all shaders for mixing
+    // Register all shaders for mixing and distort modes
     for (const [id, shader] of Object.entries(this.shaders)) {
-      this.renderer.registerShader(id, shader.source, shader.displaySource || null);
+      this.renderer.registerShader(
+        id,
+        shader.source,
+        shader.displaySource || null,
+        shader.fieldSource || null,
+        shader.distortableSource || null
+      );
     }
 
     // Initialize with first shader (single mode)
@@ -131,6 +156,19 @@ class Illude {
     const mixControls = document.getElementById('mix-controls');
 
     if (this.mixingEnabled) {
+      // Disable distort mode if active
+      if (this.distortEnabled) {
+        this.distortEnabled = false;
+        this.renderer.disableDistort();
+        const distortToggle = document.getElementById('distort-toggle');
+        const distortControls = document.getElementById('distort-controls');
+        if (distortToggle) {
+          distortToggle.textContent = 'DISTORT OFF';
+          distortToggle.classList.remove('active');
+        }
+        if (distortControls) distortControls.style.display = 'none';
+      }
+
       mixToggle.textContent = 'MIX ON';
       mixToggle.classList.add('active');
       mixControls.style.display = 'block';
@@ -260,7 +298,9 @@ class Illude {
   }
 
   saveCurrentLayerModes() {
-    if (this.mixingEnabled && this.activeLayers[this.editingLayerIndex]) {
+    if (this.distortEnabled) {
+      this.saveDistortParamModes();
+    } else if (this.mixingEnabled && this.activeLayers[this.editingLayerIndex]) {
       this.activeLayers[this.editingLayerIndex].paramModes = { ...this.paramModes };
       this.activeLayers[this.editingLayerIndex].paramSensitivity = { ...this.paramSensitivity };
     }
@@ -300,6 +340,249 @@ class Illude {
   }
 
   // ===========================================================================
+  // DISTORT MODE
+  // ===========================================================================
+
+  toggleDistort() {
+    this.distortEnabled = !this.distortEnabled;
+
+    const distortToggle = document.getElementById('distort-toggle');
+    const distortControls = document.getElementById('distort-controls');
+
+    if (this.distortEnabled) {
+      // Disable mixing mode if active
+      if (this.mixingEnabled) {
+        this.mixingEnabled = false;
+        this.renderer.mixingEnabled = false;
+        const mixToggle = document.getElementById('mix-toggle');
+        const mixControls = document.getElementById('mix-controls');
+        if (mixToggle) {
+          mixToggle.textContent = 'MIX OFF';
+          mixToggle.classList.remove('active');
+        }
+        if (mixControls) mixControls.style.display = 'none';
+      }
+
+      distortToggle.textContent = 'DISTORT ON';
+      distortToggle.classList.add('active');
+      distortControls.style.display = 'block';
+
+      // Initialize with defaults if not set
+      const sources = getDistortSources();
+      const targets = Object.keys(this.shaders).filter(id => this.shaders[id].canBeDistorted);
+
+      const sourceChanged = !this.distortSourceId;
+      const targetChanged = !this.distortTargetId;
+
+      if (sourceChanged && sources.length > 0) {
+        this.distortSourceId = sources[0];
+        this.distortSourceModes = {};
+        this.distortSourceSensitivity = {};
+      }
+      if (targetChanged && targets.length > 0) {
+        this.distortTargetId = targets[0];
+        this.distortTargetModes = {};
+        this.distortTargetSensitivity = {};
+      }
+
+      // Default to editing target (the distorted shader)
+      this.distortEditingSource = false;
+
+      this.enableDistortMode();
+      this.buildDistortUI();
+      this.buildParamUI();
+    } else {
+      distortToggle.textContent = 'DISTORT OFF';
+      distortToggle.classList.remove('active');
+      distortControls.style.display = 'none';
+
+      this.renderer.disableDistort();
+
+      // Return to single shader mode with target
+      const shaderId = this.distortTargetId || this.currentShader;
+      this.switchShader(shaderId);
+    }
+
+    this.updateShaderButtons();
+  }
+
+  enableDistortMode() {
+    if (this.distortSourceId && this.distortTargetId) {
+      const success = this.renderer.enableDistort(this.distortSourceId, this.distortTargetId);
+      if (success) {
+        this.renderer.setDistortStrength(this.distortStrength);
+
+        // Initialize param modes for source shader (if not already set)
+        const sourceShader = this.shaders[this.distortSourceId];
+        if (Object.keys(this.distortSourceModes).length === 0) {
+          sourceShader.params.forEach(p => {
+            this.distortSourceModes[p.name] = p.audioSource ? 'audio' : 'manual';
+            this.distortSourceSensitivity[p.name] = 1.0;
+          });
+        }
+
+        // Initialize param modes for target shader (if not already set)
+        const targetShader = this.shaders[this.distortTargetId];
+        if (Object.keys(this.distortTargetModes).length === 0) {
+          targetShader.params.forEach(p => {
+            this.distortTargetModes[p.name] = p.audioSource ? 'audio' : 'manual';
+            this.distortTargetSensitivity[p.name] = 1.0;
+          });
+        }
+
+        // Load the appropriate param modes based on what we're editing
+        this.loadDistortParamModes();
+
+        // Set initial param values
+        sourceShader.params.forEach(p => {
+          this.renderer.distortSourceParams[p.name] = p.value;
+        });
+        targetShader.params.forEach(p => {
+          this.renderer.distortTargetParams[p.name] = p.value;
+        });
+      }
+    }
+  }
+
+  loadDistortParamModes() {
+    if (this.distortEditingSource) {
+      this.paramModes = { ...this.distortSourceModes };
+      this.paramSensitivity = { ...this.distortSourceSensitivity };
+    } else {
+      this.paramModes = { ...this.distortTargetModes };
+      this.paramSensitivity = { ...this.distortTargetSensitivity };
+    }
+  }
+
+  saveDistortParamModes() {
+    if (this.distortEditingSource) {
+      this.distortSourceModes = { ...this.paramModes };
+      this.distortSourceSensitivity = { ...this.paramSensitivity };
+    } else {
+      this.distortTargetModes = { ...this.paramModes };
+      this.distortTargetSensitivity = { ...this.paramSensitivity };
+    }
+  }
+
+  setDistortEditing(editSource) {
+    // Save current param modes before switching
+    this.saveDistortParamModes();
+
+    this.distortEditingSource = editSource;
+
+    // Load param modes for the newly selected shader
+    this.loadDistortParamModes();
+
+    this.buildDistortUI();
+    this.buildParamUI();
+  }
+
+  setDistortSource(sourceId) {
+    if (sourceId !== this.distortSourceId) {
+      this.distortSourceId = sourceId;
+      // Reset source param modes for new shader
+      this.distortSourceModes = {};
+      this.distortSourceSensitivity = {};
+      this.enableDistortMode();
+      if (this.distortEditingSource) {
+        this.buildParamUI();
+      }
+    }
+    this.buildDistortUI();
+  }
+
+  setDistortTarget(targetId) {
+    if (targetId !== this.distortTargetId) {
+      this.distortTargetId = targetId;
+      // Reset target param modes for new shader
+      this.distortTargetModes = {};
+      this.distortTargetSensitivity = {};
+      this.enableDistortMode();
+      if (!this.distortEditingSource) {
+        this.buildParamUI();
+      }
+    }
+    this.buildDistortUI();
+  }
+
+  setDistortStrength(strength) {
+    this.distortStrength = strength;
+    this.renderer.setDistortStrength(strength);
+  }
+
+  buildDistortUI() {
+    const container = document.getElementById('distort-options');
+    if (!container) return;
+
+    const sources = getDistortSources();
+    const targets = Object.keys(this.shaders).filter(id => this.shaders[id].canBeDistorted);
+
+    const sourceName = this.shaders[this.distortSourceId]?.name || 'Source';
+    const targetName = this.shaders[this.distortTargetId]?.name || 'Target';
+
+    container.innerHTML = `
+      <div class="distort-row">
+        <label>Source:</label>
+        <select id="distort-source">
+          ${sources.map(id => `
+            <option value="${id}" ${id === this.distortSourceId ? 'selected' : ''}>
+              ${this.shaders[id].name}
+            </option>
+          `).join('')}
+        </select>
+      </div>
+      <div class="distort-row">
+        <label>Target:</label>
+        <select id="distort-target">
+          ${targets.map(id => `
+            <option value="${id}" ${id === this.distortTargetId ? 'selected' : ''}>
+              ${this.shaders[id].name}
+            </option>
+          `).join('')}
+        </select>
+      </div>
+      <div class="distort-row">
+        <label>Strength:</label>
+        <input type="range" id="distort-strength" min="0" max="0.5" step="0.01" value="${this.distortStrength}">
+        <span id="distort-strength-value">${(this.distortStrength * 100).toFixed(0)}%</span>
+      </div>
+      <div class="distort-edit-tabs">
+        <button class="distort-tab${this.distortEditingSource ? ' active' : ''}" data-edit="source">
+          ${sourceName}
+        </button>
+        <button class="distort-tab${!this.distortEditingSource ? ' active' : ''}" data-edit="target">
+          ${targetName}
+        </button>
+      </div>
+    `;
+
+    // Event handlers
+    container.querySelector('#distort-source').addEventListener('change', (e) => {
+      this.setDistortSource(e.target.value);
+    });
+
+    container.querySelector('#distort-target').addEventListener('change', (e) => {
+      this.setDistortTarget(e.target.value);
+    });
+
+    const strengthSlider = container.querySelector('#distort-strength');
+    const strengthValue = container.querySelector('#distort-strength-value');
+    strengthSlider.addEventListener('input', (e) => {
+      const strength = parseFloat(e.target.value);
+      this.setDistortStrength(strength);
+      strengthValue.textContent = `${(strength * 100).toFixed(0)}%`;
+    });
+
+    // Tab switching
+    container.querySelectorAll('.distort-tab').forEach(tab => {
+      tab.addEventListener('click', () => {
+        const editSource = tab.dataset.edit === 'source';
+        this.setDistortEditing(editSource);
+      });
+    });
+  }
+
+  // ===========================================================================
   // UI SETUP
   // ===========================================================================
 
@@ -331,6 +614,12 @@ class Illude {
       blendSelect.addEventListener('change', (e) => {
         this.setBlendMode(parseInt(e.target.value));
       });
+    }
+
+    // Distort toggle button
+    const distortToggle = document.getElementById('distort-toggle');
+    if (distortToggle) {
+      distortToggle.addEventListener('click', () => this.toggleDistort());
     }
 
     // Audio button
@@ -571,8 +860,8 @@ class Illude {
 
     this.renderer.setAudioFeatures(filteredFeatures);
 
-    // Update audio-driven parameters
-    if (this.audio.isRunning) {
+    // Update audio-driven parameters (skip in distort mode - handled separately)
+    if (this.audio.isRunning && !this.distortEnabled) {
       for (const param of this.paramDefs) {
         if (this.paramModes[param.name] === 'audio' && param.audioSource) {
           const paramSens = this.paramSensitivity[param.name] || 1.0;
@@ -592,6 +881,50 @@ class Illude {
     // Update mixing state if active
     if (this.mixingEnabled) {
       this.updateMixingState();
+    }
+
+    // Update distort mode params if active
+    if (this.distortEnabled) {
+      // Update both source and target shader params with audio reactivity
+      const sourceShader = this.shaders[this.distortSourceId];
+      const targetShader = this.shaders[this.distortTargetId];
+
+      // Update source shader params
+      if (sourceShader) {
+        for (const param of sourceShader.params) {
+          if (this.audio.isRunning && this.distortSourceModes[param.name] === 'audio' && param.audioSource) {
+            const paramSens = this.distortSourceSensitivity[param.name] || 1.0;
+            const audioValue = Math.min(1, (features[param.audioSource] || 0) * paramSens);
+            param.value = param.min + audioValue * (param.max - param.min);
+          }
+          this.renderer.distortSourceParams[param.name] = param.value;
+        }
+      }
+
+      // Update target shader params
+      if (targetShader) {
+        for (const param of targetShader.params) {
+          if (this.audio.isRunning && this.distortTargetModes[param.name] === 'audio' && param.audioSource) {
+            const paramSens = this.distortTargetSensitivity[param.name] || 1.0;
+            const audioValue = Math.min(1, (features[param.audioSource] || 0) * paramSens);
+            param.value = param.min + audioValue * (param.max - param.min);
+          }
+          this.renderer.distortTargetParams[param.name] = param.value;
+        }
+      }
+
+      // Update UI for currently editing shader
+      if (this.audio.isRunning) {
+        for (const param of this.paramDefs) {
+          const modes = this.distortEditingSource ? this.distortSourceModes : this.distortTargetModes;
+          if (modes[param.name] === 'audio' && param.audioSource) {
+            const slider = document.getElementById(`slider-${param.name}`);
+            const valueDisplay = document.getElementById(`value-${param.name}`);
+            if (slider) slider.value = param.value;
+            if (valueDisplay) valueDisplay.textContent = param.value.toFixed(2);
+          }
+        }
+      }
     }
 
     requestAnimationFrame(this.loop);
