@@ -23,6 +23,8 @@ const UNIFORM_NAMES = [
   'feed', 'kill', 'diffuseA', 'diffuseB', 'dt',
   // Distortion shader
   'gridFreq', 'distortAmt', 'distortFreq', 'lineWidth',
+  // Electric field shader
+  'numCharges', 'chargeStrength', 'chargeSpread', 'fieldDecay', 'glowIntensity', 'motionSpeed',
   // Audio features
   'rms', 'centroid', 'bass', 'mid', 'high', 'flux',
 ];
