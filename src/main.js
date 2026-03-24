@@ -23,7 +23,7 @@ class Illude {
 
     // Mixing mode
     this.mixingEnabled = false;
-    this.activeLayers = []; // Array of { shaderId, opacity }
+    this.activeLayers = []; // Array of { shaderId, opacity, paramModes, paramSensitivity }
     this.blendMode = 0; // 0=add, 1=multiply, 2=screen, 3=overlay
     this.editingLayerIndex = 0; // Which layer's params are being edited
 
@@ -235,10 +235,12 @@ class Illude {
         <span class="layer-opacity-value">${(layer.opacity * 100).toFixed(0)}%</span>
       `;
 
-      // Click layer name to edit its params
-      const nameEl = row.querySelector('.layer-name');
-      nameEl.addEventListener('click', () => {
-        this.selectLayerForEditing(i);
+      // Click anywhere on row (except slider) to edit its params
+      const layerIndex = i;
+      row.addEventListener('click', (e) => {
+        // Don't trigger if clicking the slider
+        if (e.target.classList.contains('layer-opacity')) return;
+        this.selectLayerForEditing(layerIndex);
       });
 
       const slider = row.querySelector('.layer-opacity');
@@ -257,19 +259,40 @@ class Illude {
     }
   }
 
+  saveCurrentLayerModes() {
+    if (this.mixingEnabled && this.activeLayers[this.editingLayerIndex]) {
+      this.activeLayers[this.editingLayerIndex].paramModes = { ...this.paramModes };
+      this.activeLayers[this.editingLayerIndex].paramSensitivity = { ...this.paramSensitivity };
+    }
+  }
+
   selectLayerForEditing(index) {
     if (index >= 0 && index < this.activeLayers.length) {
+      // Save current layer's param modes before switching
+      if (this.mixingEnabled && this.activeLayers[this.editingLayerIndex]) {
+        this.activeLayers[this.editingLayerIndex].paramModes = { ...this.paramModes };
+        this.activeLayers[this.editingLayerIndex].paramSensitivity = { ...this.paramSensitivity };
+      }
+
       this.editingLayerIndex = index;
       const layer = this.activeLayers[index];
 
-      // Reset param modes for the new layer
-      this.paramModes = {};
-      this.paramSensitivity = {};
-      const shader = this.shaders[layer.shaderId];
-      shader.params.forEach(p => {
-        this.paramModes[p.name] = p.audioSource ? 'audio' : 'manual';
-        this.paramSensitivity[p.name] = 1.0;
-      });
+      // Load param modes for the selected layer (or initialize if new)
+      if (layer.paramModes) {
+        this.paramModes = { ...layer.paramModes };
+        this.paramSensitivity = { ...layer.paramSensitivity };
+      } else {
+        // Initialize for new layer
+        this.paramModes = {};
+        this.paramSensitivity = {};
+        const shader = this.shaders[layer.shaderId];
+        shader.params.forEach(p => {
+          this.paramModes[p.name] = p.audioSource ? 'audio' : 'manual';
+          this.paramSensitivity[p.name] = 1.0;
+        });
+        layer.paramModes = { ...this.paramModes };
+        layer.paramSensitivity = { ...this.paramSensitivity };
+      }
 
       this.buildLayerUI();
       this.buildParamUI();
@@ -367,6 +390,8 @@ class Illude {
       }
     }
 
+    this.saveCurrentLayerModes();
+
     const toggleAllBtn = document.getElementById('toggle-all-modes');
     if (toggleAllBtn) {
       toggleAllBtn.textContent = newMode === 'audio' ? 'ALL A' : 'ALL M';
@@ -414,6 +439,7 @@ class Illude {
 
         if (this.paramModes[param.name] === 'audio') {
           this.paramModes[param.name] = 'manual';
+          this.saveCurrentLayerModes();
           const modeBtn = document.getElementById(`mode-${param.name}`);
           if (modeBtn) {
             modeBtn.textContent = 'M';
@@ -460,6 +486,7 @@ class Illude {
         if (Math.abs(deltaY) > 3) didDrag = true;
         const newSens = Math.max(0.1, Math.min(3.0, startSensitivity + deltaY * 0.02));
         this.paramSensitivity[param.name] = newSens;
+        this.saveCurrentLayerModes();
         showTooltip(newSens);
       }
     };
@@ -491,6 +518,7 @@ class Illude {
     modeBtn.addEventListener('click', () => {
       if (!didDrag) {
         this.paramModes[param.name] = this.paramModes[param.name] === 'manual' ? 'audio' : 'manual';
+        this.saveCurrentLayerModes();
         modeBtn.textContent = this.paramModes[param.name] === 'audio' ? 'A' : 'M';
         modeBtn.classList.toggle('audio', this.paramModes[param.name] === 'audio');
         slider.classList.toggle('audio-driven', this.paramModes[param.name] === 'audio');

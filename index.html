@@ -307,10 +307,15 @@
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 4px 0;
+      padding: 4px 6px;
       border-left: 2px solid transparent;
-      padding-left: 6px;
       margin-left: -8px;
+      cursor: pointer;
+      border-radius: 0 3px 3px 0;
+    }
+
+    .layer-row:hover {
+      background: rgba(255, 255, 255, 0.05);
     }
 
     .layer-row.editing {
@@ -325,10 +330,9 @@
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      cursor: pointer;
     }
 
-    .layer-name:hover {
+    .layer-row:hover .layer-name {
       color: #fff;
     }
 
