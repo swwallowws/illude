@@ -184,7 +184,7 @@ nextB = B + (Db * laplacianB + reaction - (f + k) * B) * dt;
 
 ---
 
-### Shader 4 — Geometric Distortion Field *(planned)*
+### Shader 4 — Geometric Distortion Field
 
 **Perceptual mechanism**: Zöllner/Hering class — straight lines appear bent due to surrounding angular context
 
@@ -200,6 +200,132 @@ vec2 distorted_uv = uv + amplitude * vec2(
 **Audio mappings**: transient onsets send ripples through the distortion field, decaying back to rest. Each note attack = one perturbation.
 
 **Musical feel**: rhythm, percussion, staccato passages
+
+---
+
+### Shader 5 — Electric Field
+
+**Perceptual mechanism**: energy visualization, field intensity as luminance creates sense of invisible forces and potential energy
+
+**Core math**:
+```glsl
+// Sum field contributions from all charges (inverse-square law)
+vec2 E = vec2(0.0);
+float potential = 0.0;
+for (int i = 0; i < numCharges; i++) {
+    vec2 r = uv - chargePos[i];
+    float dist = length(r);
+    float strength = chargeStrength[i] / (dist * dist + epsilon);
+    E += chargeSign[i] * normalize(r) * strength;
+    potential += chargeSign[i] * strength;
+}
+// Visualize as intensity/glow
+float intensity = length(E);
+```
+
+**Parameters**:
+| Name | Range | Description |
+|------|-------|-------------|
+| `numCharges` | 1–8 | Number of active charges (manual only) |
+| `chargeStrength` | 0.1–2.0 | Base strength of charges |
+| `chargeSpread` | 0.1–1.0 | How far charges spread from center |
+| `fieldDecay` | 0.5–3.0 | How quickly field falls off with distance |
+| `glowIntensity` | 0.5–2.0 | Brightness multiplier |
+| `motionSpeed` | 0–2.0 | How fast charges orbit/move |
+
+**Audio mappings**:
+| Audio feature | Parameter | Character |
+|---------------|-----------|-----------|
+| Bass | `chargeStrength` | Low frequencies = stronger field |
+| RMS | `glowIntensity` | Loudness = brighter glow |
+| Flux/transients | charge spawn/flip | Hits create new charges or flip polarity |
+| Centroid | `chargeSpread` | Brighter sound = charges spread apart |
+
+**Visualization style**: Intensity/glow — field magnitude rendered as luminance with color gradient. No explicit field lines, just the energy density.
+
+**Dual output for mixing**:
+- RG channels: field vector (normalized direction)
+- B channel: field magnitude (for modulation)
+- A channel: 1.0
+
+**Musical feel**: energy, tension, build-ups, bass drops
+
+---
+
+## Shader Mixing Architecture
+
+The mixing system enables combining multiple shaders for richer, more unpredictable visuals. Designed as a modular system with three mixing modes.
+
+### Mixing Modes
+
+**1. Layer Mode** (blend)
+- Each active shader renders to its own framebuffer
+- Compositor blends them with standard blend modes
+- Predictable, clean results
+
+```
+Shader A → Texture A ─┐
+                      ├→ Compositor → Screen
+Shader B → Texture B ─┘
+```
+
+Blend modes: `add`, `multiply`, `screen`, `overlay`, `alpha`
+
+**2. Distort Mode** (chain)
+- One shader's output warps another shader's UV coordinates
+- Creates unpredictable, unique interactions
+- Order matters: distorter runs first
+
+```
+Field Shader → Displacement Map ─┐
+                                 ├→ Pattern Shader (distorted UV) → Screen
+Base UV ─────────────────────────┘
+```
+
+Example: Electric field bends the moiré pattern's interference lines
+
+**3. Modulate Mode** (parameter injection)
+- One shader's scalar output modulates another's parameters
+- Subtle, organic interactions
+- The modulator's B channel becomes a parameter multiplier
+
+```
+Modulator Shader → Scalar Field ─┐
+                                 ├→ Target Shader (modulated params) → Screen
+Base Parameters ─────────────────┘
+```
+
+Example: Reaction-diffusion concentration affects distortion amount
+
+### Shader Output Convention
+
+All shaders output to RGBA with standardized channel meanings:
+
+| Channel | Content | Used By |
+|---------|---------|---------|
+| R | Displacement X / Color R | Distort mode |
+| G | Displacement Y / Color G | Distort mode |
+| B | Scalar field value | Modulate mode |
+| A | Final luminance / alpha | Layer mode |
+
+Shaders that don't produce displacement output their color in RGB and 1.0 in A.
+
+### Implementation Phases
+
+**Phase 1** (current): Layer mode only
+- Render active shaders to textures
+- Simple additive or alpha blending
+- UI: shader toggles + blend amount slider
+
+**Phase 2**: Distort mode
+- Field shaders output displacement vectors
+- Pattern shaders sample displacement texture
+- UI: source/target dropdowns for distortion routing
+
+**Phase 3**: Modulate mode
+- Scalar field sampling in parameter update loop
+- Per-parameter modulation source selection
+- UI: parameter → modulator mapping
 
 ---
 
@@ -278,12 +404,15 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
 
 ## Stretch Goals
 
-- **Shader blending** — crossfade between two active shaders, blend amount as a parameter
+- **Shader mixing** — ✅ Architecture defined (see Shader Mixing Architecture section)
+  - Phase 1: Layer mode (blend active shaders)
+  - Phase 2: Distort mode (one shader warps another)
+  - Phase 3: Modulate mode (shader output → parameter)
 - **Preset save/load** — snapshot full parameter state as JSON
 - **MIDI learn** — click any parameter, move a CC, it maps
 - **OSC input** — receive from Ableton via a bridge (Max4Live or TouchOSC)
 - **Recording** — capture canvas frames to WebM for later use
-- **Shader composer** — node graph for wiring illusion primitives together
+- **Visual node graph** — future UI for wiring shaders together (builds on mixing architecture)
 
 ---
 
