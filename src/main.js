@@ -526,6 +526,17 @@ class Illude {
         param.value = value;
         this.renderer.setParam(param.name, value);
         document.getElementById(`value-${param.name}`).textContent = value.toFixed(2);
+
+        // Auto-switch to manual mode when slider is adjusted
+        if (this.paramModes[param.name] === 'audio') {
+          this.paramModes[param.name] = 'manual';
+          const modeBtn = document.getElementById(`mode-${param.name}`);
+          if (modeBtn) {
+            modeBtn.textContent = 'M';
+            modeBtn.classList.remove('audio');
+          }
+          slider.classList.remove('audio-driven');
+        }
       });
 
       const modeBtn = row.querySelector(`#mode-${param.name}`);
