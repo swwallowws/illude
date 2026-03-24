@@ -263,6 +263,92 @@
       background: #4a9eff;
       color: #000;
     }
+
+    /* Mixing UI */
+    #mix-toggle {
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #888;
+      padding: 6px 12px;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: inherit;
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+
+    #mix-toggle.active {
+      background: #2a1a3a;
+      border-color: #9a4aff;
+      color: #9a4aff;
+    }
+
+    #mix-controls {
+      display: none;
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1px solid #222;
+    }
+
+    .blend-select {
+      background: #1a1a1a;
+      border: 1px solid #333;
+      color: #e0e0e0;
+      padding: 6px 10px;
+      font-family: inherit;
+      font-size: 11px;
+      border-radius: 4px;
+      width: 100%;
+      margin-bottom: 8px;
+    }
+
+    .layer-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 0;
+    }
+
+    .layer-name {
+      font-size: 10px;
+      color: #aaa;
+      flex: 1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .layer-opacity {
+      -webkit-appearance: none;
+      width: 60px;
+      height: 3px;
+      background: #222;
+      border-radius: 2px;
+    }
+
+    .layer-opacity::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 10px;
+      height: 10px;
+      background: #9a4aff;
+      border-radius: 50%;
+      cursor: pointer;
+    }
+
+    .layer-opacity-value {
+      font-size: 9px;
+      color: #666;
+      width: 30px;
+      text-align: right;
+    }
+
+    .layer-empty {
+      font-size: 10px;
+      color: #555;
+      font-style: italic;
+      padding: 8px 0;
+    }
   </style>
 </head>
 <body>
@@ -271,12 +357,26 @@
 
 
     <div class="section">
-      <div class="section-title">Shaders</div>
+      <div class="section-header">
+        <div class="section-title">Shaders</div>
+        <button id="mix-toggle">MIX OFF</button>
+      </div>
       <button class="shader-btn active" data-shader="radial">Radial Sine Grating</button>
       <button class="shader-btn" data-shader="moire">Moiré Interference</button>
       <button class="shader-btn" data-shader="rxndiff">Reaction-Diffusion</button>
       <button class="shader-btn" data-shader="distortion">Geometric Distortion</button>
       <button class="shader-btn" data-shader="electric">Electric Field</button>
+
+      <div id="mix-controls">
+        <select id="blend-mode" class="blend-select">
+          <option value="0">Blend: Add</option>
+          <option value="1">Blend: Multiply</option>
+          <option value="2">Blend: Screen</option>
+          <option value="3">Blend: Overlay</option>
+        </select>
+        <div class="section-title" style="margin-bottom: 4px;">Active Layers</div>
+        <div id="layer-list"></div>
+      </div>
     </div>
 
     <div class="section" id="params-section">

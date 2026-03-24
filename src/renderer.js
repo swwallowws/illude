@@ -1,7 +1,6 @@
 /**
  * WebGL Renderer for ILLUDE
- * Manages WebGL context, shader compilation, render loop, and uniform management
- * Supports both simple shaders and framebuffer-based simulations (reaction-diffusion)
+ * Supports single shader mode and layer mixing mode
  */
 
 const VERTEX_SHADER = `
@@ -29,15 +28,37 @@ const UNIFORM_NAMES = [
   'rms', 'centroid', 'bass', 'mid', 'high', 'flux',
 ];
 
+// Compositor uniforms
+const COMPOSITOR_UNIFORMS = [
+  'resolution',
+  'layer0', 'layer1', 'layer2', 'layer3',
+  'opacity0', 'opacity1', 'opacity2', 'opacity3',
+  'activeCount', 'blendMode',
+];
+
+const MAX_LAYERS = 4;
+
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
     this.gl = null;
+
+    // Single shader mode (legacy)
     this.program = null;
     this.displayProgram = null;
     this.uniforms = {};
     this.displayUniforms = {};
-    this.shaderSource = null;
+
+    // Layer mixing mode
+    this.mixingEnabled = false;
+    this.shaderPrograms = {};      // Compiled programs by shader ID
+    this.shaderUniforms = {};      // Uniforms by shader ID
+    this.layerFramebuffers = [];   // Framebuffers for each layer
+    this.layerTextures = [];       // Textures for each layer
+    this.activeLayers = [];        // Array of { shaderId, opacity, params }
+    this.compositorProgram = null;
+    this.compositorUniforms = {};
+    this.blendMode = 0;            // 0=add, 1=multiply, 2=screen, 3=overlay
 
     // Render state
     this.startTime = performance.now();
@@ -51,18 +72,15 @@ export class Renderer {
     this.textures = [null, null];
     this.currentBuffer = 0;
     this.simStepsPerFrame = 8;
+    this.simWidth = 0;
+    this.simHeight = 0;
 
     // Dynamic parameters
     this.params = {};
 
     // Audio features
     this.audioFeatures = {
-      rms: 0,
-      centroid: 0,
-      bass: 0,
-      mid: 0,
-      high: 0,
-      flux: 0,
+      rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0,
     };
 
     this.init();
@@ -79,9 +97,7 @@ export class Renderer {
       throw new Error('WebGL not supported');
     }
 
-    // Check for float texture support
     this.floatTexExt = this.gl.getExtension('OES_texture_float');
-
     this.createQuad();
     this.resize();
     window.addEventListener('resize', () => this.resize());
@@ -137,17 +153,16 @@ export class Renderer {
     return program;
   }
 
+  // Single shader mode (legacy) - used when mixing is disabled
   setShaderSource(source, displaySource = null) {
     const gl = this.gl;
 
-    // Clean up old programs
     if (this.program) gl.deleteProgram(this.program);
     if (this.displayProgram) gl.deleteProgram(this.displayProgram);
 
-    this.shaderSource = source;
     this.useFramebuffer = displaySource !== null;
+    this.mixingEnabled = false;
 
-    // Compile main program
     this.program = this.createProgram(source);
     gl.useProgram(this.program);
 
@@ -158,16 +173,133 @@ export class Renderer {
 
     this.cacheUniforms(this.program, this.uniforms);
 
-    // Compile display program if provided
     if (displaySource) {
       this.displayProgram = this.createProgram(displaySource);
       this.cacheUniforms(this.displayProgram, this.displayUniforms);
-      this.initFramebuffers();
+      this.initSimulationFramebuffers();
     } else {
       this.displayProgram = null;
-      this.cleanupFramebuffers();
+      this.cleanupSimulationFramebuffers();
     }
   }
+
+  // =========================================================================
+  // LAYER MIXING MODE
+  // =========================================================================
+
+  /**
+   * Initialize layer mixing with compositor shader
+   */
+  async initMixing(compositorSource) {
+    const gl = this.gl;
+
+    // Compile compositor
+    this.compositorProgram = this.createProgram(compositorSource);
+    this.cacheCompositorUniforms();
+
+    // Create layer framebuffers/textures
+    this.initLayerFramebuffers();
+
+    this.mixingEnabled = true;
+  }
+
+  /**
+   * Register a shader for use in mixing
+   */
+  registerShader(shaderId, source, displaySource = null) {
+    const gl = this.gl;
+
+    // Clean up existing if any
+    if (this.shaderPrograms[shaderId]) {
+      gl.deleteProgram(this.shaderPrograms[shaderId].main);
+      if (this.shaderPrograms[shaderId].display) {
+        gl.deleteProgram(this.shaderPrograms[shaderId].display);
+      }
+    }
+
+    const mainProgram = this.createProgram(source);
+    const uniforms = {};
+    this.cacheUniforms(mainProgram, uniforms);
+
+    let displayProgram = null;
+    let displayUniforms = {};
+    if (displaySource) {
+      displayProgram = this.createProgram(displaySource);
+      this.cacheUniforms(displayProgram, displayUniforms);
+    }
+
+    this.shaderPrograms[shaderId] = {
+      main: mainProgram,
+      display: displayProgram,
+      needsFramebuffer: displaySource !== null,
+    };
+    this.shaderUniforms[shaderId] = {
+      main: uniforms,
+      display: displayUniforms,
+    };
+  }
+
+  /**
+   * Set active layers for mixing
+   * @param {Array} layers - Array of { shaderId, opacity, params }
+   */
+  setActiveLayers(layers) {
+    this.activeLayers = layers.slice(0, MAX_LAYERS);
+  }
+
+  setBlendMode(mode) {
+    this.blendMode = mode;
+  }
+
+  initLayerFramebuffers() {
+    const gl = this.gl;
+
+    // Cleanup existing
+    this.cleanupLayerFramebuffers();
+
+    for (let i = 0; i < MAX_LAYERS; i++) {
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.canvas.width, this.canvas.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      this.layerTextures[i] = texture;
+
+      const fb = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      this.layerFramebuffers[i] = fb;
+    }
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  cleanupLayerFramebuffers() {
+    const gl = this.gl;
+    for (let i = 0; i < this.layerFramebuffers.length; i++) {
+      if (this.layerFramebuffers[i]) gl.deleteFramebuffer(this.layerFramebuffers[i]);
+      if (this.layerTextures[i]) gl.deleteTexture(this.layerTextures[i]);
+    }
+    this.layerFramebuffers = [];
+    this.layerTextures = [];
+  }
+
+  cacheCompositorUniforms() {
+    const gl = this.gl;
+    this.compositorUniforms = {};
+    for (const name of COMPOSITOR_UNIFORMS) {
+      const loc = gl.getUniformLocation(this.compositorProgram, `u_${name}`);
+      if (loc !== null) {
+        this.compositorUniforms[name] = loc;
+      }
+    }
+  }
+
+  // =========================================================================
+  // UNIFORM HELPERS
+  // =========================================================================
 
   cacheUniforms(program, uniformsObj) {
     const gl = this.gl;
@@ -183,18 +315,19 @@ export class Renderer {
     }
   }
 
-  initFramebuffers() {
+  // =========================================================================
+  // SIMULATION FRAMEBUFFERS (for reaction-diffusion)
+  // =========================================================================
+
+  initSimulationFramebuffers() {
     const gl = this.gl;
 
-    // Use lower resolution for simulation (faster, less memory)
     this.simWidth = Math.floor(this.canvas.width / 2);
     this.simHeight = Math.floor(this.canvas.height / 2);
 
-    // Clean up existing
-    this.cleanupFramebuffers();
+    this.cleanupSimulationFramebuffers();
 
     for (let i = 0; i < 2; i++) {
-      // Create texture
       const texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, this.simWidth, this.simHeight, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -204,23 +337,13 @@ export class Renderer {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       this.textures[i] = texture;
 
-      // Create framebuffer
       const fb = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-
-      // Check framebuffer status
-      const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
-      if (status !== gl.FRAMEBUFFER_COMPLETE) {
-        console.error('Framebuffer not complete:', status);
-      }
-
       this.framebuffers[i] = fb;
     }
 
-    // Initialize with seed pattern
     this.seedReactionDiffusion();
-
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -229,20 +352,16 @@ export class Renderer {
     const width = this.simWidth;
     const height = this.simHeight;
 
-    // Create initial state: A=1 everywhere, B=0 with some seed spots
     const data = new Uint8Array(width * height * 4);
 
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const i = (y * width + x) * 4;
-
-        // A = 1.0 (255), B = 0
-        data[i] = 255;     // R = A
-        data[i + 1] = 0;   // G = B
+        data[i] = 255;
+        data[i + 1] = 0;
         data[i + 2] = 0;
         data[i + 3] = 255;
 
-        // Add seed spots of B in center
         const cx = width / 2;
         const cy = height / 2;
         const dx = x - cx;
@@ -251,24 +370,22 @@ export class Renderer {
 
         const spotSize = Math.min(width, height) * 0.08;
         if (dist < spotSize) {
-          data[i + 1] = 255; // B = 1
+          data[i + 1] = 255;
         }
 
-        // Random small seeds
         if (Math.random() < 0.002 && dist < Math.min(width, height) * 0.4) {
           data[i + 1] = 255;
         }
       }
     }
 
-    // Upload to both textures
     for (let i = 0; i < 2; i++) {
       gl.bindTexture(gl.TEXTURE_2D, this.textures[i]);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
     }
   }
 
-  cleanupFramebuffers() {
+  cleanupSimulationFramebuffers() {
     const gl = this.gl;
     for (let i = 0; i < 2; i++) {
       if (this.framebuffers[i]) {
@@ -282,6 +399,10 @@ export class Renderer {
     }
   }
 
+  // =========================================================================
+  // RESIZE
+  // =========================================================================
+
   resize() {
     const dpr = window.devicePixelRatio || 1;
     const rect = this.canvas.getBoundingClientRect();
@@ -294,12 +415,19 @@ export class Renderer {
       this.canvas.height = newHeight;
       this.gl.viewport(0, 0, this.canvas.width, this.canvas.height);
 
-      // Recreate framebuffers if using them
       if (this.useFramebuffer) {
-        this.initFramebuffers();
+        this.initSimulationFramebuffers();
+      }
+
+      if (this.mixingEnabled && this.layerFramebuffers.length > 0) {
+        this.initLayerFramebuffers();
       }
     }
   }
+
+  // =========================================================================
+  // PARAMETERS
+  // =========================================================================
 
   setParam(name, value) {
     this.params[name] = value;
@@ -308,6 +436,10 @@ export class Renderer {
   setAudioFeatures(features) {
     this.audioFeatures = { ...this.audioFeatures, ...features };
   }
+
+  // =========================================================================
+  // RENDER LOOP
+  // =========================================================================
 
   start() {
     if (this.isRunning) return;
@@ -327,12 +459,25 @@ export class Renderer {
   render = () => {
     if (!this.isRunning) return;
 
-    const gl = this.gl;
     const now = performance.now();
     const deltaTime = (now - this.lastFrame) / 1000;
     this.lastFrame = now;
 
     // Animate phases
+    this.animatePhases(deltaTime);
+
+    if (this.mixingEnabled && this.activeLayers.length > 0) {
+      this.renderMixed();
+    } else if (this.useFramebuffer) {
+      this.renderWithFramebuffer();
+    } else {
+      this.renderSimple();
+    }
+
+    this.animationId = requestAnimationFrame(this.render);
+  };
+
+  animatePhases(deltaTime) {
     if ('phase' in this.params) {
       const baseVelocity = 0.5;
       const rmsBoost = this.audioFeatures.rms * 3.0;
@@ -348,21 +493,12 @@ export class Renderer {
       const midBoost = (this.audioFeatures.mid || 0) * 2.5;
       this.params.phi2 += (baseVelocity - midBoost) * deltaTime;
     }
-
-    if (this.useFramebuffer) {
-      this.renderWithFramebuffer();
-    } else {
-      this.renderSimple();
-    }
-
-    this.animationId = requestAnimationFrame(this.render);
-  };
+  }
 
   useProgram(program) {
     const gl = this.gl;
     gl.useProgram(program);
 
-    // Set up vertex attribute for this program
     const positionLoc = gl.getAttribLocation(program, 'a_position');
     gl.bindBuffer(gl.ARRAY_BUFFER, this.quadBuffer);
     gl.enableVertexAttribArray(positionLoc);
@@ -382,22 +518,18 @@ export class Renderer {
     const gl = this.gl;
     const now = performance.now();
 
-    // Run multiple simulation steps at lower resolution
     this.useProgram(this.program);
 
     for (let i = 0; i < this.simStepsPerFrame; i++) {
       const readBuffer = this.currentBuffer;
       const writeBuffer = 1 - this.currentBuffer;
 
-      // Bind write framebuffer
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffers[writeBuffer]);
       gl.viewport(0, 0, this.simWidth, this.simHeight);
 
-      // Bind read texture
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, this.textures[readBuffer]);
 
-      // Set uniforms (use sim resolution for shader)
       if (this.uniforms.resolution) {
         gl.uniform2f(this.uniforms.resolution, this.simWidth, this.simHeight);
       }
@@ -418,14 +550,10 @@ export class Renderer {
         gl.uniform1i(this.uniforms.prevState, 0);
       }
 
-      // Draw
       gl.drawArrays(gl.TRIANGLES, 0, 6);
-
-      // Swap buffers
       this.currentBuffer = writeBuffer;
     }
 
-    // Render to screen at full resolution
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
 
@@ -437,6 +565,67 @@ export class Renderer {
     if (this.displayUniforms.prevState !== undefined) {
       gl.uniform1i(this.displayUniforms.prevState, 0);
     }
+
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+  }
+
+  /**
+   * Render with layer mixing
+   */
+  renderMixed() {
+    const gl = this.gl;
+    const now = performance.now();
+
+    // Render each active layer to its framebuffer
+    for (let i = 0; i < this.activeLayers.length; i++) {
+      const layer = this.activeLayers[i];
+      const shaderData = this.shaderPrograms[layer.shaderId];
+      const uniforms = this.shaderUniforms[layer.shaderId];
+
+      if (!shaderData) continue;
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerFramebuffers[i]);
+      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+
+      this.useProgram(shaderData.main);
+      this.setUniformsForLayer(uniforms.main, now, layer.params);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
+    // Composite layers to screen
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+
+    this.useProgram(this.compositorProgram);
+
+    // Bind layer textures
+    for (let i = 0; i < MAX_LAYERS; i++) {
+      gl.activeTexture(gl.TEXTURE0 + i);
+      gl.bindTexture(gl.TEXTURE_2D, this.layerTextures[i] || null);
+    }
+
+    // Set compositor uniforms
+    const cu = this.compositorUniforms;
+    if (cu.resolution) gl.uniform2f(cu.resolution, this.canvas.width, this.canvas.height);
+    if (cu.layer0 !== undefined) gl.uniform1i(cu.layer0, 0);
+    if (cu.layer1 !== undefined) gl.uniform1i(cu.layer1, 1);
+    if (cu.layer2 !== undefined) gl.uniform1i(cu.layer2, 2);
+    if (cu.layer3 !== undefined) gl.uniform1i(cu.layer3, 3);
+
+    // Set opacities
+    for (let i = 0; i < MAX_LAYERS; i++) {
+      const opacityUniform = cu[`opacity${i}`];
+      if (opacityUniform !== undefined) {
+        const opacity = this.activeLayers[i]?.opacity ?? 0;
+        gl.uniform1f(opacityUniform, opacity);
+      }
+    }
+
+    if (cu.activeCount !== undefined) gl.uniform1i(cu.activeCount, this.activeLayers.length);
+    if (cu.blendMode !== undefined) gl.uniform1i(cu.blendMode, this.blendMode);
 
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
@@ -464,7 +653,31 @@ export class Renderer {
     }
   }
 
-  // Reset reaction-diffusion simulation
+  setUniformsForLayer(uniformsObj, now, layerParams) {
+    const gl = this.gl;
+
+    if (uniformsObj.resolution) {
+      gl.uniform2f(uniformsObj.resolution, this.canvas.width, this.canvas.height);
+    }
+    if (uniformsObj.time) {
+      gl.uniform1f(uniformsObj.time, (now - this.startTime) / 1000);
+    }
+
+    // Use layer-specific params merged with global params
+    const mergedParams = { ...this.params, ...layerParams };
+    for (const [name, value] of Object.entries(mergedParams)) {
+      if (uniformsObj[name] !== undefined) {
+        gl.uniform1f(uniformsObj[name], value);
+      }
+    }
+
+    for (const [name, value] of Object.entries(this.audioFeatures)) {
+      if (uniformsObj[name] !== undefined) {
+        gl.uniform1f(uniformsObj[name], value);
+      }
+    }
+  }
+
   resetSimulation() {
     if (this.useFramebuffer) {
       this.seedReactionDiffusion();

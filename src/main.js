@@ -5,26 +5,30 @@
 
 import { Renderer } from './renderer.js';
 import { AudioPipeline } from './audio.js';
-import { loadShaders, getShaderOrder } from './shaders/loader.js';
+import { loadShaders, loadCompositor, getShaderOrder } from './shaders/loader.js';
 
 // =============================================================================
 // MAIN APPLICATION
 // =============================================================================
 
 class Illude {
-  constructor(shaders) {
+  constructor(shaders, compositorSource) {
     this.shaders = shaders;
+    this.compositorSource = compositorSource;
     this.renderer = null;
     this.audio = null;
+
+    // Single shader mode
     this.currentShader = 'radial';
 
-    // Parameter modes (manual or audio-driven)
+    // Mixing mode
+    this.mixingEnabled = false;
+    this.activeLayers = []; // Array of { shaderId, opacity }
+    this.blendMode = 0; // 0=add, 1=multiply, 2=screen, 3=overlay
+
+    // Parameter state
     this.paramModes = {};
-
-    // Per-parameter sensitivity (gain multiplier)
     this.paramSensitivity = {};
-
-    // Global audio sensitivity (gain multiplier)
     this.sensitivity = 1.0;
 
     this.init();
@@ -35,15 +39,23 @@ class Illude {
   }
 
   get paramDefs() {
-    return this.shaderDef.params;
+    return this.shaderDef?.params || [];
   }
 
-  init() {
+  async init() {
     const canvas = document.getElementById('gl-canvas');
     this.renderer = new Renderer(canvas);
     this.audio = new AudioPipeline();
 
-    // Initialize with first shader
+    // Initialize mixing infrastructure
+    await this.renderer.initMixing(this.compositorSource);
+
+    // Register all shaders for mixing
+    for (const [id, shader] of Object.entries(this.shaders)) {
+      this.renderer.registerShader(id, shader.source, shader.displaySource || null);
+    }
+
+    // Initialize with first shader (single mode)
     this.switchShader('radial');
 
     this.setupUI();
@@ -51,16 +63,22 @@ class Illude {
     this.loop();
   }
 
+  // ===========================================================================
+  // SINGLE SHADER MODE
+  // ===========================================================================
+
   switchShader(shaderId) {
     if (!this.shaders[shaderId]) return;
 
     this.currentShader = shaderId;
     const shader = this.shaders[shaderId];
 
-    // Compile shader(s) - pass display shader if it exists (for framebuffer mode)
+    // Disable mixing, use single shader
+    this.mixingEnabled = false;
+    this.renderer.mixingEnabled = false;
     this.renderer.setShaderSource(shader.source, shader.displaySource || null);
 
-    // Reset parameter modes and sensitivity for new shader
+    // Reset parameter modes and sensitivity
     this.paramModes = {};
     this.paramSensitivity = {};
     shader.params.forEach(p => {
@@ -68,19 +86,143 @@ class Illude {
       this.paramSensitivity[p.name] = 1.0;
     });
 
-    // Sync initial values to renderer
+    // Sync initial values
     shader.params.forEach(p => {
       this.renderer.setParam(p.name, p.value);
     });
 
-    // Rebuild parameter UI
     this.buildParamUI();
+    this.updateShaderButtons();
+  }
 
-    // Update shader buttons
+  updateShaderButtons() {
     document.querySelectorAll('.shader-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.shader === shaderId);
+      const shaderId = btn.dataset.shader;
+      if (this.mixingEnabled) {
+        const isActive = this.activeLayers.some(l => l.shaderId === shaderId);
+        btn.classList.toggle('active', isActive);
+      } else {
+        btn.classList.toggle('active', shaderId === this.currentShader);
+      }
     });
   }
+
+  // ===========================================================================
+  // MIXING MODE
+  // ===========================================================================
+
+  toggleMixing() {
+    this.mixingEnabled = !this.mixingEnabled;
+    this.renderer.mixingEnabled = this.mixingEnabled;
+
+    const mixToggle = document.getElementById('mix-toggle');
+    const mixControls = document.getElementById('mix-controls');
+
+    if (this.mixingEnabled) {
+      mixToggle.textContent = 'MIX ON';
+      mixToggle.classList.add('active');
+      mixControls.style.display = 'block';
+
+      // Start with current shader as first layer
+      if (this.activeLayers.length === 0) {
+        this.activeLayers = [{ shaderId: this.currentShader, opacity: 1.0 }];
+      }
+      this.updateMixingState();
+    } else {
+      mixToggle.textContent = 'MIX OFF';
+      mixToggle.classList.remove('active');
+      mixControls.style.display = 'none';
+
+      // Return to single shader mode
+      this.switchShader(this.currentShader);
+    }
+
+    this.updateShaderButtons();
+    this.buildLayerUI();
+  }
+
+  toggleLayer(shaderId) {
+    if (!this.mixingEnabled) {
+      this.switchShader(shaderId);
+      return;
+    }
+
+    const existingIndex = this.activeLayers.findIndex(l => l.shaderId === shaderId);
+    if (existingIndex >= 0) {
+      // Remove layer
+      this.activeLayers.splice(existingIndex, 1);
+    } else if (this.activeLayers.length < 4) {
+      // Add layer
+      this.activeLayers.push({ shaderId, opacity: 1.0 });
+    }
+
+    this.updateMixingState();
+    this.updateShaderButtons();
+    this.buildLayerUI();
+  }
+
+  setLayerOpacity(shaderId, opacity) {
+    const layer = this.activeLayers.find(l => l.shaderId === shaderId);
+    if (layer) {
+      layer.opacity = opacity;
+      this.updateMixingState();
+    }
+  }
+
+  setBlendMode(mode) {
+    this.blendMode = mode;
+    this.renderer.setBlendMode(mode);
+  }
+
+  updateMixingState() {
+    // Build layer data with params
+    const layersWithParams = this.activeLayers.map(layer => {
+      const shader = this.shaders[layer.shaderId];
+      const params = {};
+      shader.params.forEach(p => {
+        params[p.name] = p.value;
+      });
+      return { ...layer, params };
+    });
+
+    this.renderer.setActiveLayers(layersWithParams);
+  }
+
+  buildLayerUI() {
+    const container = document.getElementById('layer-list');
+    if (!container) return;
+
+    container.innerHTML = '';
+
+    for (const layer of this.activeLayers) {
+      const shader = this.shaders[layer.shaderId];
+      const row = document.createElement('div');
+      row.className = 'layer-row';
+      row.innerHTML = `
+        <span class="layer-name">${shader.name}</span>
+        <input type="range" class="layer-opacity" min="0" max="1" step="0.05" value="${layer.opacity}">
+        <span class="layer-opacity-value">${(layer.opacity * 100).toFixed(0)}%</span>
+      `;
+
+      const slider = row.querySelector('.layer-opacity');
+      const valueDisplay = row.querySelector('.layer-opacity-value');
+      slider.addEventListener('input', (e) => {
+        const opacity = parseFloat(e.target.value);
+        this.setLayerOpacity(layer.shaderId, opacity);
+        valueDisplay.textContent = `${(opacity * 100).toFixed(0)}%`;
+      });
+
+      container.appendChild(row);
+    }
+
+    if (this.activeLayers.length === 0) {
+      container.innerHTML = '<div class="layer-empty">Click shaders to add layers</div>';
+    }
+  }
+
+  // ===========================================================================
+  // UI SETUP
+  // ===========================================================================
 
   setupUI() {
     // Shader selection buttons
@@ -88,9 +230,29 @@ class Illude {
       const shaderId = btn.dataset.shader;
       if (this.shaders[shaderId]) {
         btn.disabled = false;
-        btn.addEventListener('click', () => this.switchShader(shaderId));
+        btn.addEventListener('click', () => {
+          if (this.mixingEnabled) {
+            this.toggleLayer(shaderId);
+          } else {
+            this.switchShader(shaderId);
+          }
+        });
       }
     });
+
+    // Mix toggle button
+    const mixToggle = document.getElementById('mix-toggle');
+    if (mixToggle) {
+      mixToggle.addEventListener('click', () => this.toggleMixing());
+    }
+
+    // Blend mode selector
+    const blendSelect = document.getElementById('blend-mode');
+    if (blendSelect) {
+      blendSelect.addEventListener('change', (e) => {
+        this.setBlendMode(parseInt(e.target.value));
+      });
+    }
 
     // Audio button
     const audioBtn = document.getElementById('start-audio');
@@ -120,14 +282,13 @@ class Illude {
       sensitivityValue.textContent = this.sensitivity.toFixed(1) + 'x';
     });
 
-    // Build parameter UI
-    this.buildParamUI();
-
     // Toggle all modes button
     const toggleAllBtn = document.getElementById('toggle-all-modes');
-    toggleAllBtn.addEventListener('click', () => {
-      this.toggleAllModes();
-    });
+    if (toggleAllBtn) {
+      toggleAllBtn.addEventListener('click', () => this.toggleAllModes());
+    }
+
+    this.buildParamUI();
   }
 
   toggleAllModes() {
@@ -151,12 +312,16 @@ class Illude {
     }
 
     const toggleAllBtn = document.getElementById('toggle-all-modes');
-    toggleAllBtn.textContent = newMode === 'audio' ? 'ALL A' : 'ALL M';
-    toggleAllBtn.classList.toggle('manual', newMode === 'manual');
+    if (toggleAllBtn) {
+      toggleAllBtn.textContent = newMode === 'audio' ? 'ALL A' : 'ALL M';
+      toggleAllBtn.classList.toggle('manual', newMode === 'manual');
+    }
   }
 
   buildParamUI() {
     const container = document.getElementById('params-section');
+    if (!container) return;
+
     const header = container.querySelector('.section-header');
     container.innerHTML = '';
     if (header) container.appendChild(header);
@@ -171,15 +336,8 @@ class Illude {
           <span class="param-value" id="value-${param.name}">${param.value.toFixed(2)}</span>
         </div>
         <div class="param-controls">
-          <input
-            type="range"
-            class="param-slider"
-            id="slider-${param.name}"
-            min="${param.min}"
-            max="${param.max}"
-            step="0.01"
-            value="${param.value}"
-          >
+          <input type="range" class="param-slider" id="slider-${param.name}"
+            min="${param.min}" max="${param.max}" step="0.01" value="${param.value}">
           ${hasAudio ? `
           <div class="mode-toggle-wrapper" id="wrapper-${param.name}">
             <button class="mode-toggle" id="mode-${param.name}" data-param="${param.name}">
@@ -198,7 +356,6 @@ class Illude {
         this.renderer.setParam(param.name, value);
         document.getElementById(`value-${param.name}`).textContent = value.toFixed(2);
 
-        // Auto-switch to manual mode when slider is adjusted
         if (this.paramModes[param.name] === 'audio') {
           this.paramModes[param.name] = 'manual';
           const modeBtn = document.getElementById(`mode-${param.name}`);
@@ -213,81 +370,87 @@ class Illude {
       const modeBtn = row.querySelector(`#mode-${param.name}`);
       const wrapper = row.querySelector(`#wrapper-${param.name}`);
       if (modeBtn && wrapper) {
-        let isDragging = false;
-        let didDrag = false;
-        let startY = 0;
-        let startSensitivity = 1.0;
-        let tooltip = null;
-
-        const showTooltip = (sens) => {
-          if (!tooltip) {
-            tooltip = document.createElement('div');
-            tooltip.className = 'sensitivity-tooltip';
-            wrapper.appendChild(tooltip);
-          }
-          tooltip.textContent = `${sens.toFixed(1)}x`;
-        };
-
-        const hideTooltip = () => {
-          if (tooltip) {
-            tooltip.remove();
-            tooltip = null;
-          }
-        };
-
-        const onMouseMove = (e) => {
-          if (isDragging) {
-            const deltaY = startY - e.clientY;
-            if (Math.abs(deltaY) > 3) didDrag = true;
-            const deltaSens = deltaY * 0.02;
-            const newSens = Math.max(0.1, Math.min(3.0, startSensitivity + deltaSens));
-            this.paramSensitivity[param.name] = newSens;
-            showTooltip(newSens);
-          }
-        };
-
-        const onMouseUp = () => {
-          if (isDragging) {
-            isDragging = false;
-            modeBtn.classList.remove('dragging');
-            hideTooltip();
-            document.removeEventListener('mousemove', onMouseMove);
-            document.removeEventListener('mouseup', onMouseUp);
-          }
-        };
-
-        modeBtn.addEventListener('mousedown', (e) => {
-          if (this.paramModes[param.name] === 'audio') {
-            isDragging = true;
-            didDrag = false;
-            startY = e.clientY;
-            startSensitivity = this.paramSensitivity[param.name] || 1.0;
-            modeBtn.classList.add('dragging');
-            showTooltip(startSensitivity);
-            document.addEventListener('mousemove', onMouseMove);
-            document.addEventListener('mouseup', onMouseUp);
-            e.preventDefault();
-          }
-        });
-
-        modeBtn.addEventListener('click', (e) => {
-          if (!didDrag) {
-            const paramName = param.name;
-            this.paramModes[paramName] = this.paramModes[paramName] === 'manual' ? 'audio' : 'manual';
-            modeBtn.textContent = this.paramModes[paramName] === 'audio' ? 'A' : 'M';
-            modeBtn.classList.toggle('audio', this.paramModes[paramName] === 'audio');
-            slider.classList.toggle('audio-driven', this.paramModes[paramName] === 'audio');
-          }
-          didDrag = false;
-        });
-
-        if (this.paramModes[param.name] === 'audio') {
-          modeBtn.classList.add('audio');
-          slider.classList.add('audio-driven');
-        }
+        this.setupModeToggle(modeBtn, wrapper, slider, param);
       }
     }
   }
+
+  setupModeToggle(modeBtn, wrapper, slider, param) {
+    let isDragging = false;
+    let didDrag = false;
+    let startY = 0;
+    let startSensitivity = 1.0;
+    let tooltip = null;
+
+    const showTooltip = (sens) => {
+      if (!tooltip) {
+        tooltip = document.createElement('div');
+        tooltip.className = 'sensitivity-tooltip';
+        wrapper.appendChild(tooltip);
+      }
+      tooltip.textContent = `${sens.toFixed(1)}x`;
+    };
+
+    const hideTooltip = () => {
+      if (tooltip) {
+        tooltip.remove();
+        tooltip = null;
+      }
+    };
+
+    const onMouseMove = (e) => {
+      if (isDragging) {
+        const deltaY = startY - e.clientY;
+        if (Math.abs(deltaY) > 3) didDrag = true;
+        const newSens = Math.max(0.1, Math.min(3.0, startSensitivity + deltaY * 0.02));
+        this.paramSensitivity[param.name] = newSens;
+        showTooltip(newSens);
+      }
+    };
+
+    const onMouseUp = () => {
+      if (isDragging) {
+        isDragging = false;
+        modeBtn.classList.remove('dragging');
+        hideTooltip();
+        document.removeEventListener('mousemove', onMouseMove);
+        document.removeEventListener('mouseup', onMouseUp);
+      }
+    };
+
+    modeBtn.addEventListener('mousedown', (e) => {
+      if (this.paramModes[param.name] === 'audio') {
+        isDragging = true;
+        didDrag = false;
+        startY = e.clientY;
+        startSensitivity = this.paramSensitivity[param.name] || 1.0;
+        modeBtn.classList.add('dragging');
+        showTooltip(startSensitivity);
+        document.addEventListener('mousemove', onMouseMove);
+        document.addEventListener('mouseup', onMouseUp);
+        e.preventDefault();
+      }
+    });
+
+    modeBtn.addEventListener('click', () => {
+      if (!didDrag) {
+        this.paramModes[param.name] = this.paramModes[param.name] === 'manual' ? 'audio' : 'manual';
+        modeBtn.textContent = this.paramModes[param.name] === 'audio' ? 'A' : 'M';
+        modeBtn.classList.toggle('audio', this.paramModes[param.name] === 'audio');
+        slider.classList.toggle('audio-driven', this.paramModes[param.name] === 'audio');
+      }
+      didDrag = false;
+    });
+
+    if (this.paramModes[param.name] === 'audio') {
+      modeBtn.classList.add('audio');
+      slider.classList.add('audio-driven');
+    }
+  }
+
+  // ===========================================================================
+  // MAIN LOOP
+  // ===========================================================================
 
   loop = () => {
     let features = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0 };
@@ -304,10 +467,10 @@ class Illude {
       };
 
       const meterFill = document.getElementById('audio-meter-fill');
-      meterFill.style.width = `${features.rms * 100}%`;
+      if (meterFill) meterFill.style.width = `${features.rms * 100}%`;
     }
 
-    // Build filtered features for shader
+    // Build filtered features
     const filteredFeatures = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0 };
     const enabledSources = new Set();
 
@@ -317,13 +480,9 @@ class Illude {
       }
     }
 
-    if (enabledSources.size > 0) {
-      filteredFeatures.rms = features.rms;
-    }
+    if (enabledSources.size > 0) filteredFeatures.rms = features.rms;
     for (const source of ['centroid', 'bass', 'mid', 'high', 'flux']) {
-      if (enabledSources.has(source)) {
-        filteredFeatures[source] = features[source];
-      }
+      if (enabledSources.has(source)) filteredFeatures[source] = features[source];
     }
 
     this.renderer.setAudioFeatures(filteredFeatures);
@@ -346,6 +505,11 @@ class Illude {
       }
     }
 
+    // Update mixing state if active
+    if (this.mixingEnabled) {
+      this.updateMixingState();
+    }
+
     requestAnimationFrame(this.loop);
   };
 }
@@ -356,12 +520,15 @@ class Illude {
 
 window.addEventListener('DOMContentLoaded', async () => {
   try {
-    const shaders = await loadShaders();
-    window.illude = new Illude(shaders);
+    const [shaders, compositorSource] = await Promise.all([
+      loadShaders(),
+      loadCompositor(),
+    ]);
+    window.illude = new Illude(shaders, compositorSource);
   } catch (error) {
     console.error('Failed to initialize ILLUDE:', error);
     document.body.innerHTML = `<div style="color: red; padding: 20px;">
-      Failed to load shaders: ${error.message}
+      Failed to load: ${error.message}
     </div>`;
   }
 });

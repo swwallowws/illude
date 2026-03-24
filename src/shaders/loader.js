@@ -52,6 +52,13 @@ export async function loadShaders() {
 }
 
 /**
+ * Load the compositor shader for layer mixing
+ */
+export async function loadCompositor() {
+  return loadGLSL('compositor.glsl');
+}
+
+/**
  * Get shader order for UI
  */
 export function getShaderOrder() {
