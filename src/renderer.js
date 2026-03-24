@@ -21,6 +21,8 @@ const UNIFORM_NAMES = [
   'theta1', 'theta2', 'phi1', 'phi2', 'sharpness',
   // Reaction-diffusion shader
   'feed', 'kill', 'diffuseA', 'diffuseB', 'dt',
+  // Distortion shader
+  'gridFreq', 'distortAmt', 'distortFreq', 'lineWidth',
   // Audio features
   'rms', 'centroid', 'bass', 'mid', 'high', 'flux',
 ];
