@@ -350,7 +350,10 @@ class Illude {
     // Parameter modes (manual or audio-driven)
     this.paramModes = {};
 
-    // Audio sensitivity (gain multiplier)
+    // Per-parameter sensitivity (gain multiplier)
+    this.paramSensitivity = {};
+
+    // Global audio sensitivity (gain multiplier)
     this.sensitivity = 1.0;
 
     this.init();
@@ -386,10 +389,12 @@ class Illude {
     // Compile shader(s) - pass display shader if it exists (for framebuffer mode)
     this.renderer.setShaderSource(shader.source, shader.displaySource || null);
 
-    // Reset parameter modes for new shader
+    // Reset parameter modes and sensitivity for new shader
     this.paramModes = {};
+    this.paramSensitivity = {};
     shader.params.forEach(p => {
       this.paramModes[p.name] = p.audioSource ? 'audio' : 'manual';
+      this.paramSensitivity[p.name] = 1.0; // Default sensitivity
     });
 
     // Sync initial values to renderer
@@ -504,9 +509,13 @@ class Illude {
             step="0.01"
             value="${param.value}"
           >
-          ${hasAudio ? `<button class="mode-toggle" id="mode-${param.name}" data-param="${param.name}">
-            ${this.paramModes[param.name] === 'audio' ? 'A' : 'M'}
-          </button>` : ''}
+          ${hasAudio ? `
+          <div class="mode-toggle-wrapper" id="wrapper-${param.name}">
+            <button class="mode-toggle" id="mode-${param.name}" data-param="${param.name}">
+              ${this.paramModes[param.name] === 'audio' ? 'A' : 'M'}
+            </button>
+          </div>
+          ` : ''}
         </div>
       `;
       container.appendChild(row);
@@ -520,13 +529,76 @@ class Illude {
       });
 
       const modeBtn = row.querySelector(`#mode-${param.name}`);
-      if (modeBtn) {
-        modeBtn.addEventListener('click', () => {
-          const paramName = param.name;
-          this.paramModes[paramName] = this.paramModes[paramName] === 'manual' ? 'audio' : 'manual';
-          modeBtn.textContent = this.paramModes[paramName] === 'audio' ? 'A' : 'M';
-          modeBtn.classList.toggle('audio', this.paramModes[paramName] === 'audio');
-          slider.classList.toggle('audio-driven', this.paramModes[paramName] === 'audio');
+      const wrapper = row.querySelector(`#wrapper-${param.name}`);
+      if (modeBtn && wrapper) {
+        let isDragging = false;
+        let didDrag = false; // Track if mouse actually moved during drag
+        let startY = 0;
+        let startSensitivity = 1.0;
+        let tooltip = null;
+
+        const showTooltip = (sens) => {
+          if (!tooltip) {
+            tooltip = document.createElement('div');
+            tooltip.className = 'sensitivity-tooltip';
+            wrapper.appendChild(tooltip);
+          }
+          tooltip.textContent = `${sens.toFixed(1)}x`;
+        };
+
+        const hideTooltip = () => {
+          if (tooltip) {
+            tooltip.remove();
+            tooltip = null;
+          }
+        };
+
+        const onMouseMove = (e) => {
+          if (isDragging) {
+            const deltaY = startY - e.clientY; // Inverted: up = increase
+            if (Math.abs(deltaY) > 3) didDrag = true; // Threshold to count as drag
+            const deltaSens = deltaY * 0.02; // Sensitivity per pixel
+            const newSens = Math.max(0.1, Math.min(3.0, startSensitivity + deltaSens));
+            this.paramSensitivity[param.name] = newSens;
+            showTooltip(newSens);
+          }
+        };
+
+        const onMouseUp = () => {
+          if (isDragging) {
+            isDragging = false;
+            modeBtn.classList.remove('dragging');
+            hideTooltip();
+            document.removeEventListener('mousemove', onMouseMove);
+            document.removeEventListener('mouseup', onMouseUp);
+          }
+        };
+
+        modeBtn.addEventListener('mousedown', (e) => {
+          // Only allow drag when in audio mode
+          if (this.paramModes[param.name] === 'audio') {
+            isDragging = true;
+            didDrag = false;
+            startY = e.clientY;
+            startSensitivity = this.paramSensitivity[param.name] || 1.0;
+            modeBtn.classList.add('dragging');
+            showTooltip(startSensitivity);
+            document.addEventListener('mousemove', onMouseMove);
+            document.addEventListener('mouseup', onMouseUp);
+            e.preventDefault();
+          }
+        });
+
+        modeBtn.addEventListener('click', (e) => {
+          // Only toggle mode if we weren't dragging (or didn't move enough to count)
+          if (!didDrag) {
+            const paramName = param.name;
+            this.paramModes[paramName] = this.paramModes[paramName] === 'manual' ? 'audio' : 'manual';
+            modeBtn.textContent = this.paramModes[paramName] === 'audio' ? 'A' : 'M';
+            modeBtn.classList.toggle('audio', this.paramModes[paramName] === 'audio');
+            slider.classList.toggle('audio-driven', this.paramModes[paramName] === 'audio');
+          }
+          didDrag = false; // Reset for next interaction
         });
 
         if (this.paramModes[param.name] === 'audio') {
@@ -580,7 +652,9 @@ class Illude {
     if (this.audio.isRunning) {
       for (const param of this.paramDefs) {
         if (this.paramModes[param.name] === 'audio' && param.audioSource) {
-          const audioValue = features[param.audioSource] || 0;
+          // Apply per-parameter sensitivity
+          const paramSens = this.paramSensitivity[param.name] || 1.0;
+          const audioValue = Math.min(1, (features[param.audioSource] || 0) * paramSens);
           const mappedValue = param.min + audioValue * (param.max - param.min);
           param.value = mappedValue;
           this.renderer.setParam(param.name, mappedValue);
