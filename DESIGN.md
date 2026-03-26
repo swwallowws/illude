@@ -1,13 +1,17 @@
-# ILLUDE — Parametric Optical Illusion Visualizer
+# ILLUDE — Perceptual Synthesizer & Procedural World Engine
 ## Design Document
 
 ---
 
 ## Project Overview
 
-A **perceptual synthesizer** — a browser-based WebGL tool that generates parametric optical illusions, designed primarily as a visual instrument for live musical improv, but fully usable standalone.
+Two interlocking ideas that share a codebase and a philosophy:
 
-Illusions are not decorations. They respond to sound the way a synthesizer responds to CV. The goal is to create a direct, felt relationship between sonic and visual perception.
+**1. Perceptual Synthesizer** — A browser-based WebGL tool generating parametric optical illusions as a visual instrument for live musical improv. Illusions are not decorations — they respond to sound the way a synthesizer responds to CV.
+
+**2. Procedural World Engine** — A drifting, audio-reactive dream space. The POV moves continuously through a self-similar procedural world; places emerge and dissolve (endless flower cliffs, sheep fields, geometric vistas); the world has no discrete scenes, only a continuous parameter space experienced locally. Inspired by David OReilly's *Everything* and ayahuasca visuals — specifically recursive self-similarity and geometric patterning.
+
+These are not separate modes. The illusion shaders and the world engine share the same WebGL pipeline, the same audio feature system, and the same parameter architecture. The illusion shaders are the *local texture* of the world; the world engine is the *space* those textures inhabit.
 
 ---
 
@@ -15,7 +19,7 @@ Illusions are not decorations. They respond to sound the way a synthesizer respo
 
 Think of this as a **modular synthesizer for visual perception**:
 
-- Illusions are **oscillators / voices**
+- Illusions / world regions are **oscillators / voices**
 - Audio features (RMS, FFT bands, onset, centroid) are **CV signals**
 - Parameters are the **patch matrix**
 - The visual output is the "sound"
@@ -42,7 +46,7 @@ This mental model should guide all design decisions — naming conventions, UI l
 **Hybrid mode** (default performance mode)
 - Some parameters audio-driven, others manual
 - Per-parameter toggle: `manual | audio-driven`
-- During a jam: rhythm locked to audio, but manual control over active illusion and color palette
+- During a jam: rhythm locked to audio, but manual control over active shader / world region and color palette
 
 ### Tech Stack
 
@@ -67,22 +71,32 @@ illude/
 │       ├── loader.js        # runtime GLSL loading, shader registration
 │       ├── compositor.glsl  # layer blending (up to 4 layers)
 │       ├── radial.glsl      # Shader 1: Radial Sine Grating
-│       ├── radial-distortable.glsl  # distortable variant
+│       ├── radial-distortable.glsl
 │       ├── moire.glsl       # Shader 2: Moiré Interference Field
-│       ├── moire-distortable.glsl   # distortable variant
+│       ├── moire-distortable.glsl
 │       ├── rxndiff.glsl     # Shader 3: Reaction-Diffusion (simulation)
-│       ├── rxndiff-display.glsl     # display shader for rxndiff
+│       ├── rxndiff-display.glsl
 │       ├── distortion.glsl  # Shader 4: Geometric Distortion Field
-│       ├── distortion-field.glsl    # displacement output variant
+│       ├── distortion-field.glsl
 │       ├── electric.glsl    # Shader 5: Electric Field
-│       └── electric-field.glsl      # displacement output variant
+│       └── electric-field.glsl
 ├── DESIGN.md                # this file
 └── README.md
 ```
 
+**Planned additions for world engine:**
+```
+src/
+├── world.js                 # camera path, drift logic, biome/region system
+└── shaders/
+    ├── world.glsl           # domain-warped noise field, SDF world
+    ├── fbm.glsl             # fractional Brownian motion utilities
+    └── sdf.glsl             # signed distance field primitives + morphing
+```
+
 ---
 
-## Shader Library
+## Shader Library (Illusion Shaders)
 
 ### Shader 1 — Radial Sine Grating
 
@@ -152,12 +166,9 @@ float field = g1 * g2;
 
 **Core math** (ping-pong framebuffer simulation):
 ```glsl
-// per frame, for each pixel:
 float laplacianA = weighted_neighbors(A) - A;
 float laplacianB = weighted_neighbors(B) - B;
-
 float reaction = A * B * B;
-
 nextA = A + (Da * laplacianA - reaction + f * (1.0 - A)) * dt;
 nextB = B + (Db * laplacianB + reaction - (f + k) * B) * dt;
 ```
@@ -184,7 +195,7 @@ nextB = B + (Db * laplacianB + reaction - (f + k) * B) * dt;
 | Spectral flatness | `k` | Noisy audio = sparse patterns; tonal = dense |
 | Tempo/BPM (if detected) | `dt` | Simulation speed locks to groove |
 
-**Key temporal character**: the pattern has *memory* — a musical phrase leaves a visual trace that slowly dissolves. A sustained chord builds a structure; silence lets it decay. Very different from the other two shaders.
+**Key temporal character**: the pattern has *memory* — a musical phrase leaves a visual trace that slowly dissolves. A sustained chord builds a structure; silence lets it decay.
 
 **Musical feel**: texture, ambience, long-form evolution, drone
 
@@ -196,7 +207,6 @@ nextB = B + (Db * laplacianB + reaction - (f + k) * B) * dt;
 
 **Core math**:
 ```glsl
-// displace UV by a vector field before sampling the base grid
 vec2 distorted_uv = uv + amplitude * vec2(
   sin(freq * uv.y + phase),
   sin(freq * uv.x + phase * 0.7)
@@ -215,7 +225,6 @@ vec2 distorted_uv = uv + amplitude * vec2(
 
 **Core math**:
 ```glsl
-// Sum field contributions from all charges (inverse-square law)
 vec2 E = vec2(0.0);
 float potential = 0.0;
 for (int i = 0; i < numCharges; i++) {
@@ -225,7 +234,6 @@ for (int i = 0; i < numCharges; i++) {
     E += chargeSign[i] * normalize(r) * strength;
     potential += chargeSign[i] * strength;
 }
-// Visualize as intensity/glow
 float intensity = length(E);
 ```
 
@@ -247,8 +255,6 @@ float intensity = length(E);
 | Flux/transients | charge spawn/flip | Hits create new charges or flip polarity |
 | Centroid | `chargeSpread` | Brighter sound = charges spread apart |
 
-**Visualization style**: Intensity/glow — field magnitude rendered as luminance with color gradient. No explicit field lines, just the energy density.
-
 **Dual output for mixing**:
 - RG channels: field vector (normalized direction)
 - B channel: field magnitude (for modulation)
@@ -260,52 +266,27 @@ float intensity = length(E);
 
 ## Shader Mixing Architecture
 
-The mixing system enables combining multiple shaders for richer, more unpredictable visuals. Designed as a modular system with three mixing modes.
-
 ### Mixing Modes
 
-**1. Layer Mode** (blend)
+**1. Layer Mode** ✅ COMPLETE
 - Each active shader renders to its own framebuffer
-- Compositor blends them with standard blend modes
-- Predictable, clean results
+- Compositor blends with standard blend modes: `add`, `multiply`, `screen`, `overlay`, `alpha`
+- Per-layer opacity control; click layer row to edit its parameters
+- Parameter modes (audio/manual) and sensitivity preserved per layer
 
-```
-Shader A → Texture A ─┐
-                      ├→ Compositor → Screen
-Shader B → Texture B ─┘
-```
-
-Blend modes: `add`, `multiply`, `screen`, `overlay`, `alpha`
-
-**2. Distort Mode** (chain)
+**2. Distort Mode** ✅ COMPLETE
 - One shader's output warps another shader's UV coordinates
-- Creates unpredictable, unique interactions
-- Order matters: distorter runs first
+- Source shaders: Electric Field, Geometric Distortion
+- Target shaders: Radial, Moiré
+- UI: source/target dropdowns, strength slider, tabs to edit source or target params
+- Parameter modes preserved independently for source and target
 
-```
-Field Shader → Displacement Map ─┐
-                                 ├→ Pattern Shader (distorted UV) → Screen
-Base UV ─────────────────────────┘
-```
-
-Example: Electric field bends the moiré pattern's interference lines
-
-**3. Modulate Mode** (parameter injection)
+**3. Modulate Mode** (not started)
 - One shader's scalar output modulates another's parameters
-- Subtle, organic interactions
 - The modulator's B channel becomes a parameter multiplier
-
-```
-Modulator Shader → Scalar Field ─┐
-                                 ├→ Target Shader (modulated params) → Screen
-Base Parameters ─────────────────┘
-```
-
-Example: Reaction-diffusion concentration affects distortion amount
+- Example: Reaction-diffusion concentration affects distortion amount
 
 ### Shader Output Convention
-
-All shaders output to RGBA with standardized channel meanings:
 
 | Channel | Content | Used By |
 |---------|---------|---------|
@@ -314,34 +295,112 @@ All shaders output to RGBA with standardized channel meanings:
 | B | Scalar field value | Modulate mode |
 | A | Final luminance / alpha | Layer mode |
 
-Shaders that don't produce displacement output their color in RGB and 1.0 in A.
+### Known Limitations
+
+- **Reaction-Diffusion in mixing modes**: Currently only works in single shader mode due to ping-pong framebuffer simulation. Layer and Distort modes use simple single-pass rendering.
+- **Mode exclusivity**: Layer mode and Distort mode are mutually exclusive.
+
+---
+
+## Procedural World Engine (planned)
+
+### Vision
+
+A drifting, continuous dream space. The POV moves slowly through a self-similar procedural world — no discrete scenes, only a continuous parameter space experienced locally. Different coordinates produce different "places": a cliff covered in endless identical flowers, a field of sheep, a geometric canyon. The world is one mathematical object; you are always somewhere inside it.
+
+Inspired by:
+- **David OReilly's *Everything*** — every object is a world at its own scale; scale is arbitrary; you can become anything
+- **Ayahuasca visuals** — recursive self-similarity and geometric patterning specifically
+- **Alan Watts** (narrates *Everything*) — dissolution of the boundary between observer and observed
+- **Fractanaut** (prior project by the same author) — audio-reactive Mandelbrot visualizer in Rust/WebAssembly; this is its spatial, inhabitable successor
+
+The optical illusion quality emerges naturally from self-similarity: zooming into a flower that becomes a forest of flowers exploits the same scale-invariance mechanisms that make fractal coastlines feel infinite. The perceptual disorientation is the point, not a side effect.
+
+### Core Technique: Domain Warping
+
+**Iterated domain warping** (Inigo Quilez) is the mathematical heart of the world:
+
+```glsl
+// fbm = fractional Brownian motion (layered noise at multiple octaves)
+vec2 warp(vec2 p) {
+    vec2 q = vec2(fbm(p + vec2(0.0, 0.0)),
+                  fbm(p + vec2(5.2, 1.3)));
+    vec2 r = vec2(fbm(p + 4.0*q + vec2(1.7, 9.2)),
+                  fbm(p + 4.0*q + vec2(8.3, 2.8)));
+    return fbm(p + 4.0*r);
+}
+```
+
+Warping input coordinates with noise before sampling noise again produces organic, flowing, self-similar-at-multiple-scales output. The world is one `warp()` call evaluated at different positions.
+
+### Places as Parameter Regions
+
+"Places" are not discrete scenes — they are regions of the continuous noise field that produce recognizable dominant motifs. Moving between places = moving through parameter space. Three approaches:
+
+**Voronoi + instancing**: Space divided into cells; each cell gets a procedural species (flower, rock, creature silhouette). Species generated from the same noise, so a flower and a sheep are mathematically cousins. Moving between cells = biome transition.
+
+**L-systems / branching**: Recursive branching rules generate genuinely botanical flora. Audio-driveable by perturbing branching angle or iteration depth.
+
+**SDF morphing**: Everything is a signed distance field. A cliff is an SDF. A flower is an SDF. Lerping between them:
+```glsl
+float morphed = mix(sdf_flower(uv), sdf_sheep(uv), t);
+```
+This is the natural transition mechanism — one form dissolving into another, holdable at any midpoint.
+
+### The Drift
+
+The camera moves through the world on a smooth noise-driven path — not a random walk, but continuous curves through parameter space. It never returns to exactly the same place.
+
+```js
+// world.js, each frame:
+cameraPos += noiseVelocity(cameraPos, time) * speed;
+```
+
+**Audio → world parameter mappings**:
+| Audio feature | World parameter | Character |
+|---------------|-----------------|-----------|
+| RMS amplitude | drift velocity | Loud = rush forward, silence = hover |
+| Spectral centroid | zoom level | Bright sound zooms in, dark pulls back |
+| Onset detection | direction perturbation | Each transient nudges the path |
+| Spectral flatness | domain warp intensity | Noisy audio = more chaotic warping |
+| Harmonic tension (future) | SDF morph progress | Dissonance holds transition open |
+
+### Transitions Between Places
+
+SDF morphing transitions are interesting because they're continuous — you can dwell at the halfway point where flowers are becoming sheep. Proposed musical mapping: **harmonic tension → morph progress**. The more harmonically tense the music, the further the transition has progressed. Resolution completes the morph.
+
+If SDF morphing proves too complex to implement early, smooth domain-warp drift (just moving through the noise field) is already visually rich and requires no SDF infrastructure. Start simple.
+
+### Relationship to Illusion Shaders
+
+The two systems are **complementary layers**:
+
+- **World engine** = the space, the drift, the topology of places
+- **Illusion shaders** = the local texture/material of surfaces within the world
+
+In practice: the world engine renders a base field (domain-warped noise defining geography), and illusion shaders are applied as surface materials to regions of that field. The moiré shader is the texture of a flower petal. Reaction-diffusion is a field of grass. Electric field shader is the sky. The existing mixing architecture (layer + distort modes) is the compositional foundation for this.
 
 ### Implementation Phases
 
-**Phase 1** ✅ COMPLETE: Layer mode
-- Render active shaders to framebuffer textures
-- Compositor blends up to 4 layers with blend modes (add, multiply, screen, overlay)
-- Per-layer opacity control
-- Click layer row to edit its parameters
-- Parameter modes (audio/manual) and sensitivity preserved per layer
+**Phase W1** — Basic domain-warped noise with drifting camera
+- `fbm.glsl`: fractional Brownian motion utilities
+- `world.glsl`: domain warp, camera uniforms
+- `world.js`: smooth noise-driven camera path, audio → velocity
 
-**Phase 2** ✅ COMPLETE: Distort mode
-- Field shaders output displacement vectors (RG = direction, B = magnitude)
-- Distortable shaders sample displacement texture to warp UVs
-- Source shaders: Electric Field, Geometric Distortion
-- Target shaders: Radial, Moiré
-- UI: source/target dropdowns, strength slider, tabs to edit source or target params
-- Parameter modes preserved independently for source and target
+**Phase W2** — Voronoi biome system
+- Each cell gets a biome ID seeded from cell position
+- Biome ID selects which illusion shader textures the surface
+- Soft SDF-based cell boundaries for smooth transitions
 
-**Phase 3** (not started): Modulate mode
-- Scalar field sampling in parameter update loop
-- Per-parameter modulation source selection
-- UI: parameter → modulator mapping
+**Phase W3** — SDF species library
+- Flower, tree, cliff-face, creature silhouette as SDFs
+- Instancing within cells (the "endless flowers" effect)
+- SDF morphing between species on transition
 
-### Known Limitations
-
-- **Reaction-Diffusion in mixing modes**: Currently only works in single shader mode due to its ping-pong framebuffer simulation approach. Layer and Distort modes use simple single-pass rendering.
-- **Mode exclusivity**: Layer mode and Distort mode are mutually exclusive — enabling one disables the other.
+**Phase W4** — Audio-driven morphing
+- Harmonic tension estimator from FFT data
+- Tension → morph parameter
+- Dissonance holds world in transition; resolution completes it
 
 ---
 
@@ -356,8 +415,10 @@ Web Audio Pipeline:
             - RMS from time domain data
             - FFT band energies: sub-bass, bass, mid, high-mid, high
             - Spectral centroid
+            - Spectral flatness (noisiness vs. tonality)
             - Onset detection (flux between frames)
             - (optional) BPM tracking
+            - (future) harmonic tension estimator
 ```
 
 All features normalized to `[0, 1]` before reaching the parameter system. Smoothing applied per-feature (fast attack, slow release — like an envelope follower).
@@ -396,6 +457,7 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
 │  ○ radial    │                                      │
 │  ● moire     │         CANVAS (WebGL)               │
 │  ○ rxndiff   │                                      │
+│  ○ world     │                                      │
 │              │                                      │
 │  BLEND       │                                      │
 │  [knob]      │                                      │
@@ -420,15 +482,16 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
 
 ## Stretch Goals
 
-- **Shader mixing** — ✅ Phases 1 & 2 implemented (see Shader Mixing Architecture section)
-  - ✅ Phase 1: Layer mode (blend active shaders with compositor)
-  - ✅ Phase 2: Distort mode (one shader warps another's UVs)
+- **Shader mixing**
+  - ✅ Phase 1: Layer mode
+  - ✅ Phase 2: Distort mode
   - Phase 3: Modulate mode (shader output → parameter)
+- **World engine** — see Procedural World Engine section above (Phases W1–W4)
 - **Preset save/load** — snapshot full parameter state as JSON
 - **MIDI learn** — click any parameter, move a CC, it maps
 - **OSC input** — receive from Ableton via a bridge (Max4Live or TouchOSC)
 - **Recording** — capture canvas frames to WebM for later use
-- **Visual node graph** — future UI for wiring shaders together (builds on mixing architecture)
+- **Visual node graph** — future UI for wiring shaders + world layers together
 
 ---
 
@@ -436,57 +499,45 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
 
 ### Standalone Mode
 
-When performing without audio input, all parameters are controlled manually via:
-- **Sliders** in the browser UI
-- **MIDI CC** (once MIDI mapping is implemented)
-- **OSC** from external controllers
-
-Toggle individual parameters between Manual (M) and Audio (A) mode using the buttons next to each slider. Use "ALL M" / "ALL A" to batch toggle.
+All parameters controlled manually via sliders in the browser UI, or MIDI CC / OSC once those are implemented. Toggle individual parameters between Manual (M) and Audio (A) mode. Use "ALL M" / "ALL A" to batch toggle.
 
 ### Audio-Reactive Mode
 
-Parameters are driven by extracted audio features:
-
 | Audio Feature | Character | Good For |
 |---------------|-----------|----------|
-| **RMS** | Overall loudness envelope | Phase velocity, contrast, intensity |
-| **Bass** (20-250 Hz) | Low-end energy | Spiral tightness, slow movements |
-| **Centroid** | Spectral brightness | Ring density, texture complexity |
-| **Flux** | Transient detection | Triggers, distortion pulses |
+| **RMS** | Overall loudness envelope | Phase velocity, contrast, drift speed |
+| **Bass** (20–250 Hz) | Low-end energy | Spiral tightness, slow movements |
+| **Centroid** | Spectral brightness | Ring density, texture complexity, zoom level |
+| **Flux** | Transient detection | Triggers, distortion pulses, direction changes |
+| **Flatness** | Noise vs. tonality | Domain warp intensity, pattern sparsity |
 
 ### Ableton Live / Push 3 Integration
 
-**Current approach**: Route audio from Ableton to ILLUDE via system audio (Loopback, BlackHole, or similar virtual audio cable). ILLUDE listens on mic/line input.
+**Current approach**: Route audio from Ableton to ILLUDE via system audio (Loopback, BlackHole, or similar virtual audio cable).
 
-**Planned integrations**:
-
-1. **MIDI from Push 3** — Map Push encoders/pads to ILLUDE parameters via Web MIDI API
-   - Encoders → continuous parameters (k, spiralTightness, contrast)
-   - Pads → shader selection, preset triggers
-   - Velocity → transient intensity
-
-2. **OSC from Max for Live** — Direct parameter control with sub-frame precision
-   - M4L device extracts audio features in Ableton
-   - Sends OSC to ILLUDE (via WebSocket bridge)
-   - Advantage: synced to Ableton's timeline, not mic latency
-
-3. **Link protocol** — Sync phase/tempo to Ableton Link for rhythmic lock
+**Planned**:
+1. **MIDI from Push 3** — encoders → continuous params; pads → shader/biome selection
+2. **OSC from Max for Live** — M4L extracts audio features, sends OSC via WebSocket bridge; advantage: synced to Ableton timeline, not mic latency
+3. **Link protocol** — sync phase/tempo to Ableton Link
 
 ### Recommended Mappings for Live Performance
 
-| Musical Context | Shader | Key Mappings |
-|-----------------|--------|--------------|
+| Musical Context | Shader / Mode | Key Mappings |
+|-----------------|---------------|--------------|
 | **Lead melody** | Radial | centroid → ring density, RMS → phase speed |
 | **Bassline** | Radial | bass → spiral, RMS → contrast |
 | **Chords/pads** | Moiré | intervals → theta diff, stereo → phi phases |
-| **Textures** | Reaction-Diffusion | RMS → feed rate, centroid → kill rate |
+| **Textures** | Reaction-Diffusion | RMS → feed rate, flatness → kill rate |
 | **Drums/perc** | Distortion | flux → amplitude, onset → trigger |
+| **Ambient drift** | World Engine | RMS → velocity, centroid → zoom, flatness → warp |
+| **Transitions** | World + SDF morph | harmonic tension → morph progress |
 
 ### Tips
 
 - Start with "ALL A" for pure audio-reactive, then switch specific params to M for direct control
-- Keep one hand on Push for shader switching, let audio drive the rest
+- Keep one hand on Push for shader/world switching, let audio drive the rest
 - For recording/streaming: capture browser window via OBS, output to second screen
+- World engine works best as a background layer under illusion shaders (Layer mode)
 
 ---
 
@@ -495,11 +546,15 @@ Parameters are driven by extracted audio features:
 - Eagleman, D. — *Incognito* (perceptual inference)
 - Westheimer, G. — spatial frequency and the visual cortex
 - Gray-Scott model — Pearson (1993), parameter atlas by Robert Munafo
+- Quilez, I. — domain warping, SDF techniques (shadertoy.com/user/iq)
+- OReilly, D. — *Everything* (2017); scale-invariant world traversal
+- Watts, A. — narration in *Everything*; dissolution of observer/observed boundary
 - Shadertoy community — fragment shader techniques
-- Lumen (app) — closest existing tool in spirit
+- Lumen (app) — closest existing tool in spirit for audio-reactive visuals
 - Casey Reas — Processing, generative visual systems
+- Fractanaut — prior audio-reactive Mandelbrot visualizer (Rust/WebAssembly) by the same author
 
 ---
 
 *Last updated: March 2026*
-*Context: conversation with Claude (claude.ai) — session exported to this document*
+*Context: conversation with Claude (claude.ai) — illusion visualizer + procedural world engine design session*

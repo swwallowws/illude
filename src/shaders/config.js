@@ -77,10 +77,24 @@ export const SHADER_CONFIG = {
     hasPhase: false,
     canDistort: true, // Can be used as a distortion source
   },
+
+  world: {
+    name: 'World Engine',
+    file: 'world.glsl',
+    params: [
+      { name: 'warpIntensity', label: 'Warp', min: 0, max: 1, value: 0.7, audioSource: 'bass' },
+      { name: 'colorShift', label: 'Color Shift', min: 0, max: 1, value: 0.0, audioSource: null },
+      { name: 'contrast', label: 'Contrast', min: 0.5, max: 2.0, value: 1.2, audioSource: 'rms' },
+      { name: 'speed', label: 'Evolution', min: 0.1, max: 2.0, value: 0.5, audioSource: null },
+    ],
+    hasPhase: false,
+    isWorld: true, // Special flag for world engine shader
+    // World shader has special camera uniforms managed by WorldEngine
+  },
 };
 
 // Order for UI display
-export const SHADER_ORDER = ['radial', 'moire', 'rxndiff', 'distortion', 'electric'];
+export const SHADER_ORDER = ['radial', 'moire', 'rxndiff', 'distortion', 'electric', 'world'];
 
 // Shaders that can act as distortion sources
 export const DISTORT_SOURCES = ['electric', 'distortion'];

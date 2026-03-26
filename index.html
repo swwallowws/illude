@@ -125,6 +125,20 @@
       color: #fff;
     }
 
+    .shader-btn[data-shader="world"] {
+      border-color: #4aff9a;
+      color: #4aff9a;
+      margin-top: 8px;
+      border-top: 1px dashed #333;
+      padding-top: 10px;
+    }
+
+    .shader-btn[data-shader="world"].active {
+      background: #1a3a2a;
+      border-color: #4aff9a;
+      color: #4aff9a;
+    }
+
     .param-row {
       display: flex;
       flex-direction: column;
@@ -505,6 +519,7 @@
       <button class="shader-btn" data-shader="rxndiff">Reaction-Diffusion</button>
       <button class="shader-btn" data-shader="distortion">Geometric Distortion</button>
       <button class="shader-btn" data-shader="electric">Electric Field</button>
+      <button class="shader-btn" data-shader="world">World Engine</button>
 
       <div id="distort-controls">
         <div id="distort-options">

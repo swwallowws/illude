@@ -24,6 +24,8 @@ const UNIFORM_NAMES = [
   'gridFreq', 'distortAmt', 'distortFreq', 'lineWidth',
   // Electric field shader
   'numCharges', 'chargeStrength', 'chargeSpread', 'fieldDecay', 'glowIntensity', 'motionSpeed',
+  // World engine shader
+  'cameraPos', 'zoom', 'warpIntensity', 'colorShift', 'speed',
   // Distort mode
   'displacement', 'distortStrength',
   // Audio features
@@ -832,7 +834,12 @@ export class Renderer {
 
     for (const [name, value] of Object.entries(this.params)) {
       if (uniformsObj[name] !== undefined) {
-        gl.uniform1f(uniformsObj[name], value);
+        // Handle vec2 uniforms (arrays)
+        if (Array.isArray(value)) {
+          gl.uniform2f(uniformsObj[name], value[0], value[1]);
+        } else {
+          gl.uniform1f(uniformsObj[name], value);
+        }
       }
     }
 
@@ -857,7 +864,12 @@ export class Renderer {
     const mergedParams = { ...this.params, ...layerParams };
     for (const [name, value] of Object.entries(mergedParams)) {
       if (uniformsObj[name] !== undefined) {
-        gl.uniform1f(uniformsObj[name], value);
+        // Handle vec2 uniforms (arrays)
+        if (Array.isArray(value)) {
+          gl.uniform2f(uniformsObj[name], value[0], value[1]);
+        } else {
+          gl.uniform1f(uniformsObj[name], value);
+        }
       }
     }
 

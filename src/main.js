@@ -5,6 +5,7 @@
 
 import { Renderer } from './renderer.js';
 import { AudioPipeline } from './audio.js';
+import { WorldEngine } from './world.js';
 import { loadShaders, loadCompositor, getShaderOrder, getDistortSources } from './shaders/loader.js';
 
 // =============================================================================
@@ -37,6 +38,10 @@ class Illude {
     this.distortSourceSensitivity = {};
     this.distortTargetModes = {};      // paramModes for target shader
     this.distortTargetSensitivity = {};
+
+    // World engine
+    this.worldEngine = new WorldEngine();
+    this.lastFrameTime = performance.now();
 
     // Parameter state
     this.paramModes = {};
@@ -826,6 +831,11 @@ class Illude {
   // ===========================================================================
 
   loop = () => {
+    // Calculate deltaTime
+    const now = performance.now();
+    const deltaTime = (now - this.lastFrameTime) / 1000;
+    this.lastFrameTime = now;
+
     let features = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0 };
 
     if (this.audio.isRunning) {
@@ -841,6 +851,14 @@ class Illude {
 
       const meterFill = document.getElementById('audio-meter-fill');
       if (meterFill) meterFill.style.width = `${features.rms * 100}%`;
+    }
+
+    // Update world engine if active
+    if (this.currentShader === 'world' && !this.mixingEnabled && !this.distortEnabled) {
+      this.worldEngine.update(deltaTime, features);
+      const worldUniforms = this.worldEngine.getUniforms();
+      this.renderer.setParam('cameraPos', worldUniforms.cameraPos);
+      this.renderer.setParam('zoom', worldUniforms.zoom);
     }
 
     // Build filtered features
