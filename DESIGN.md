@@ -9,7 +9,7 @@ Two interlocking ideas that share a codebase and a philosophy:
 
 **1. Perceptual Synthesizer** — A browser-based WebGL tool generating parametric optical illusions as a visual instrument for live musical improv. Illusions are not decorations — they respond to sound the way a synthesizer responds to CV.
 
-**2. Procedural World Engine** — A drifting, audio-reactive dream space. The POV moves continuously through a self-similar procedural world; places emerge and dissolve (endless flower cliffs, sheep fields, geometric vistas); the world has no discrete scenes, only a continuous parameter space experienced locally. Inspired by David OReilly's *Everything* and ayahuasca visuals — specifically recursive self-similarity and geometric patterning.
+**2. Procedural World Engine** — A drifting, audio-reactive dream space. The POV moves continuously through a self-similar procedural world; places emerge and dissolve (endless flower cliffs, sheep fields, geometric vistas); the world has no discrete scenes, only a continuous parameter space experienced locally. Inspired by David OReilly's *Everything* and entoptic phenomena — specifically recursive self-similarity and geometric patterning.
 
 These are not separate modes. The illusion shaders and the world engine share the same WebGL pipeline, the same audio feature system, and the same parameter architecture. The illusion shaders are the *local texture* of the world; the world engine is the *space* those textures inhabit.
 
@@ -79,19 +79,18 @@ illude/
 │       ├── distortion.glsl  # Shader 4: Geometric Distortion Field
 │       ├── distortion-field.glsl
 │       ├── electric.glsl    # Shader 5: Electric Field
-│       └── electric-field.glsl
+│       ├── electric-field.glsl
+│       └── world.glsl       # Shader 6: Raymarched Mandelbox fractal
 ├── DESIGN.md                # this file
 └── README.md
 ```
 
-**Planned additions for world engine:**
+**World engine files:**
 ```
 src/
-├── world.js                 # camera path, drift logic, biome/region system
+├── world.js                 # camera drift, audio → velocity/zoom mapping
 └── shaders/
-    ├── world.glsl           # domain-warped noise field, SDF world
-    ├── fbm.glsl             # fractional Brownian motion utilities
-    └── sdf.glsl             # signed distance field primitives + morphing
+    └── world.glsl           # raymarched 3D Mandelbox fractal
 ```
 
 ---
@@ -302,6 +301,80 @@ float intensity = length(E);
 
 ---
 
+## External Tools & Integration
+
+### Max for Live
+
+Max for Live (M4L) is a Max/MSP patch embedded directly inside an Ableton Live device, with full access to Ableton's internals. It is the bridge layer between Ableton and the visual engine — not a separate tool you route audio to, but Ableton itself, extended.
+
+**What M4L provides that audio analysis cannot:**
+- Current BPM, beat phase, bar position (sample-accurate)
+- Which clip is playing, clip length, loop points
+- Note content of MIDI clips — actual pitches, not energy proxies
+- Per-track volume, sends, device parameters
+- Transport state (playing / stopped / recording)
+
+This matters specifically for harmonic tension estimation. FFT-based tension detection is unreliable. M4L reading the actual MIDI notes playing and computing interval relationships directly gives exact harmonic data — the SDF morph parameter can be driven by real harmony rather than a proxy for it.
+
+**Signal flow:**
+```
+Ableton Live
+  └── Max for Live device
+        ├── reads: BPM, beat phase, MIDI notes, clip state
+        ├── computes: harmonic tension, rhythmic position, chord identity
+        └── sends via OSC → WebSocket bridge → ILLUDE
+                                                  ↓
+                                          shader uniforms,
+                                          world drift speed,
+                                          SDF morph progress,
+                                          biome selection
+```
+
+The WebSocket bridge is a small Node.js or Python server (~20 lines) that receives OSC from M4L and forwards it to the browser as messages the parameter system can consume.
+
+**What M4L is not for:** audio analysis (Web Audio API handles that), visual output (use ILLUDE/TouchDesigner), or standalone use (requires Ableton Live to run).
+
+---
+
+### TouchDesigner
+
+TouchDesigner is a node-based visual programming environment with native GLSL shader support, low-latency audio input, and deep integration with performance hardware and protocols.
+
+**GLSL in TouchDesigner**: The GLSL TOP node accepts raw fragment shaders — identical to what ILLUDE runs. Existing shaders port with minimal changes. Uniforms are exposed as TouchDesigner parameters and can be driven by any signal in the network.
+
+**Python scripting**: Every node is accessible via Python. Full networks can be built, parameterized, and automated from code:
+```python
+op('wave1').par.freq = 440
+op('noise1').par.roughness = op('audiospectrum1')['low']
+```
+
+**Relevant capabilities:**
+- Native MIDI (more reliable than Web MIDI API)
+- Direct Ableton Link support for tempo sync
+- Syphon/Spout for receiving video from other apps
+- NDI for network video routing
+- Projection mapping built in
+
+**Recommended role in this project**: Use TouchDesigner as an optional *performance layer on top of ILLUDE* — receive ILLUDE's canvas output via Syphon/Spout, add post-processing or camera mixing, handle projection mapping for live shows. This keeps ILLUDE as the code-first visual engine while giving TouchDesigner's hardware output capabilities when needed.
+
+TouchDesigner is fundamentally a visual node graph tool that can also be scripted. It works best on its own terms — don't try to rebuild ILLUDE inside it.
+
+---
+
+### Division of Labor (full setup)
+
+| Tool | Role |
+|------|------|
+| **Ableton Live** | music, arrangement, audio output |
+| **Max for Live** | extract structured musical data (harmony, rhythm, beat phase) → OSC |
+| **ILLUDE** | visual engine, receives OSC + raw audio, renders shaders + world |
+| **Push 3** | hardware control for both Ableton and ILLUDE parameters |
+| **TouchDesigner** | optional — post-processing, projection mapping, camera mixing |
+
+M4L is the musical intelligence layer that makes audio→visual mapping *meaningful* rather than just reactive — the difference between visuals that pulse to the beat and visuals that respond to the music.
+
+---
+
 ## Procedural World Engine (planned)
 
 ### Vision
@@ -310,97 +383,122 @@ A drifting, continuous dream space. The POV moves slowly through a self-similar 
 
 Inspired by:
 - **David OReilly's *Everything*** — every object is a world at its own scale; scale is arbitrary; you can become anything
-- **Ayahuasca visuals** — recursive self-similarity and geometric patterning specifically
+- **Entoptic phenomena** — recursive self-similarity and geometric patterning
 - **Alan Watts** (narrates *Everything*) — dissolution of the boundary between observer and observed
 - **Fractanaut** (prior project by the same author) — audio-reactive Mandelbrot visualizer in Rust/WebAssembly; this is its spatial, inhabitable successor
 
 The optical illusion quality emerges naturally from self-similarity: zooming into a flower that becomes a forest of flowers exploits the same scale-invariance mechanisms that make fractal coastlines feel infinite. The perceptual disorientation is the point, not a side effect.
 
-### Core Technique: Domain Warping
+### Core Technique: Raymarched Fractals
 
-**Iterated domain warping** (Inigo Quilez) is the mathematical heart of the world:
+The world is rendered using **raymarching** — a technique where rays are cast from the camera through each pixel, stepping along them until they hit a surface defined by a **signed distance function (SDF)**. The SDF returns the distance to the nearest surface; we step by that distance, guaranteed not to overshoot.
+
+The fractal is a **Mandelbox** — a 3D fractal defined by iterated folds:
 
 ```glsl
-// fbm = fractional Brownian motion (layered noise at multiple octaves)
-vec2 warp(vec2 p) {
-    vec2 q = vec2(fbm(p + vec2(0.0, 0.0)),
-                  fbm(p + vec2(5.2, 1.3)));
-    vec2 r = vec2(fbm(p + 4.0*q + vec2(1.7, 9.2)),
-                  fbm(p + 4.0*q + vec2(8.3, 2.8)));
-    return fbm(p + 4.0*r);
-}
+// Box fold: reflect coordinates outside limits
+z = clamp(z, -limit, limit) * 2.0 - z;
+
+// Sphere fold: invert if inside inner sphere, scale if inside outer
+if (r2 < minRadius) z *= maxRadius / minRadius;
+else if (r2 < maxRadius) z *= maxRadius / r2;
+
+// Scale and translate
+z = scale * z + pos;
 ```
 
-Warping input coordinates with noise before sampling noise again produces organic, flowing, self-similar-at-multiple-scales output. The world is one `warp()` call evaluated at different positions.
+The result is an infinitely detailed, self-similar 3D structure. The camera drifts through it, creating the sense of exploring an alien, ever-changing landscape. Different parameter combinations produce wildly different geometries — from coral-like growths to crystalline caves to organic caverns.
 
 ### Places as Parameter Regions
 
-"Places" are not discrete scenes — they are regions of the continuous noise field that produce recognizable dominant motifs. Moving between places = moving through parameter space. Three approaches:
+"Places" in the fractal are not discrete scenes — they are regions of the continuous parameter space that produce recognizable geometries. The Mandelbox has famously rich structure:
 
-**Voronoi + instancing**: Space divided into cells; each cell gets a procedural species (flower, rock, creature silhouette). Species generated from the same noise, so a flower and a sheep are mathematically cousins. Moving between cells = biome transition.
+- **scale ≈ -2.0**: Classic Mandelbox with box-like caves and tunnels
+- **scale ≈ -1.5**: More organic, coral-like growth patterns
+- **scale ≈ -2.5**: Sharp crystalline structures with deep recursion
 
-**L-systems / branching**: Recursive branching rules generate genuinely botanical flora. Audio-driveable by perturbing branching angle or iteration depth.
+Moving through the fractal while slowly varying parameters creates the sense of traveling between distinct "biomes" — from geometric canyons to organic caverns to crystalline voids. The drift is continuous but the character shifts.
 
-**SDF morphing**: Everything is a signed distance field. A cliff is an SDF. A flower is an SDF. Lerping between them:
-```glsl
-float morphed = mix(sdf_flower(uv), sdf_sheep(uv), t);
-```
-This is the natural transition mechanism — one form dissolving into another, holdable at any midpoint.
+**Future direction**: Parameter presets defining distinct "worlds" (coral reef, crystal cave, machine interior) with audio-driven interpolation between them.
 
 ### The Drift
 
-The camera moves through the world on a smooth noise-driven path — not a random walk, but continuous curves through parameter space. It never returns to exactly the same place.
+The camera moves through the fractal on two axes:
+1. **XY drift** — smooth noise-driven lateral movement, controllable via `world.js`
+2. **Z drift** — continuous forward motion with gentle wobble, built into the shader
 
 ```js
 // world.js, each frame:
-cameraPos += noiseVelocity(cameraPos, time) * speed;
+velocity += noiseDirection(position, time) * audioSpeed;
+position += velocity * deltaTime;
+```
+
+The shader combines these with its own time-based forward movement:
+```glsl
+ro.z = u_time * 0.2 + sin(u_time * 0.1) * 0.5; // Forward drift with wobble
 ```
 
 **Audio → world parameter mappings**:
 | Audio feature | World parameter | Character |
 |---------------|-----------------|-----------|
 | RMS amplitude | drift velocity | Loud = rush forward, silence = hover |
-| Spectral centroid | zoom level | Bright sound zooms in, dark pulls back |
-| Onset detection | direction perturbation | Each transient nudges the path |
-| Spectral flatness | domain warp intensity | Noisy audio = more chaotic warping |
-| Harmonic tension (future) | SDF morph progress | Dissonance holds transition open |
+| Spectral centroid | zoom/FOV | Bright sound tightens FOV, dark widens |
+| Flux/transients | velocity perturbation | Each transient nudges the path |
+| Bass | `scale` parameter | Low frequencies shift geometry |
+| Centroid | `minRadius` | Brightness affects sphere fold |
 
-### Transitions Between Places
+### Transitions Between Worlds
 
-SDF morphing transitions are interesting because they're continuous — you can dwell at the halfway point where flowers are becoming sheep. Proposed musical mapping: **harmonic tension → morph progress**. The more harmonically tense the music, the further the transition has progressed. Resolution completes the morph.
+Parameter morphing between fractal presets creates smooth transitions between distinct visual characters. The camera continues drifting while the geometry itself transforms around you — a cave becoming crystalline, organic curves sharpening into geometric planes.
 
-If SDF morphing proves too complex to implement early, smooth domain-warp drift (just moving through the noise field) is already visually rich and requires no SDF infrastructure. Start simple.
+Proposed musical mapping: **harmonic tension → morph progress**. The more harmonically tense the music, the further the parameter transition has progressed. Resolution completes the morph, landing in a new geometric world.
 
 ### Relationship to Illusion Shaders
 
-The two systems are **complementary layers**:
+The two systems are **complementary**:
 
-- **World engine** = the space, the drift, the topology of places
-- **Illusion shaders** = the local texture/material of surfaces within the world
+- **World engine** = immersive 3D space for solo exploration, drifting through infinite geometry
+- **Illusion shaders** = 2D patterns optimized for perceptual effects and direct parameter control
 
-In practice: the world engine renders a base field (domain-warped noise defining geography), and illusion shaders are applied as surface materials to regions of that field. The moiré shader is the texture of a flower petal. Reaction-diffusion is a field of grass. Electric field shader is the sky. The existing mixing architecture (layer + distort modes) is the compositional foundation for this.
+In practice: the world shader stands alone as its own visual mode — a fully 3D experience distinct from the 2D illusion shaders. The existing mixing architecture (layer + distort modes) applies to the 2D shaders, while the world engine is a separate, immersive experience.
 
-### Implementation Phases
+Future integration possibilities:
+- World engine as a 3D backdrop with 2D illusion overlays
+- Fractal surface texturing using illusion shader patterns
+- Reaction-diffusion as a 3D volumetric effect within the fractal
 
-**Phase W1** — Basic domain-warped noise with drifting camera
-- `fbm.glsl`: fractional Brownian motion utilities
-- `world.glsl`: domain warp, camera uniforms
-- `world.js`: smooth noise-driven camera path, audio → velocity
+### Implementation Status
 
-**Phase W2** — Voronoi biome system
-- Each cell gets a biome ID seeded from cell position
-- Biome ID selects which illusion shader textures the surface
-- Soft SDF-based cell boundaries for smooth transitions
+**Raymarched 3D Mandelbox** ✅ COMPLETE
+- Raymarcher with configurable max steps and distance
+- Mandelbox SDF with box fold and sphere fold operations
+- Orbit trap coloring for vivid hue variation
+- Diffuse + rim lighting for depth perception
+- Distance fog blending to background
+- Camera drift through the fractal driven by noise-based velocity
 
-**Phase W3** — SDF species library
-- Flower, tree, cliff-face, creature silhouette as SDFs
-- Instancing within cells (the "endless flowers" effect)
-- SDF morphing between species on transition
+**Parameters**:
+| Name | Range | Description |
+|------|-------|-------------|
+| `scale` | -3 to -1 | Mandelbox scale factor (negative = inside-out) |
+| `foldLimit` | 0.5–2.0 | Box fold limit (affects geometry sharpness) |
+| `minRadius` | 0.1–1.0 | Sphere fold inner radius |
+| `iterations` | 4–15 | Fractal iteration depth |
+| `colorCycle` | 0–2 | Color cycling speed from orbit trap |
+| `detail` | 0.5–2.0 | Ray precision (higher = sharper but slower) |
 
-**Phase W4** — Audio-driven morphing
-- Harmonic tension estimator from FFT data
-- Tension → morph parameter
-- Dissonance holds world in transition; resolution completes it
+**Audio mappings**:
+| Audio feature | Parameter | Effect |
+|---------------|-----------|--------|
+| Bass | `scale` | Low frequencies shift geometry structure |
+| Centroid | `minRadius` | Bright sounds affect sphere fold behavior |
+| Flux | `colorCycle` | Transients shift color palette |
+| RMS | camera velocity + glow | Loudness drives drift speed and brightness |
+
+**Future possibilities**:
+- Multiple fractal types (Mandelbulb, Menger sponge, Apollonian gasket)
+- Cross-fade between fractal parameter presets
+- Harmonic tension → fractal morph progress
 
 ---
 
@@ -486,7 +584,9 @@ In audio mode: `value = lerp(value, rangeMin + audioFeature * (rangeMax - rangeM
   - ✅ Phase 1: Layer mode
   - ✅ Phase 2: Distort mode
   - Phase 3: Modulate mode (shader output → parameter)
-- **World engine** — see Procedural World Engine section above (Phases W1–W4)
+- **World engine** — ✅ Raymarched 3D Mandelbox fractal with audio-reactive drift
+- **Multiple fractal types** — Mandelbulb, Menger sponge, Apollonian gasket
+- **Fractal preset morphing** — interpolate between parameter presets via audio
 - **Preset save/load** — snapshot full parameter state as JSON
 - **MIDI learn** — click any parameter, move a CC, it maps
 - **OSC input** — receive from Ableton via a bridge (Max4Live or TouchOSC)

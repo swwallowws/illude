@@ -1,20 +1,24 @@
-// World Engine - Domain-Warped Noise Field
-// A drifting, self-similar procedural dreamscape
+// World Engine - Raymarched Fractal Dreamscape
+// Drift through infinite self-similar geometry
 
 precision highp float;
 
 uniform vec2 u_resolution;
 uniform float u_time;
 
-// Camera uniforms (set by world.js)
-uniform vec2 u_cameraPos;     // Current position in the noise field
-uniform float u_zoom;          // Zoom level (affects scale)
+// Camera uniforms
+uniform vec2 u_cameraPos;
+uniform float u_zoom;
 
-// World parameters
-uniform float u_warpIntensity; // How much domain warping (0-1)
-uniform float u_colorShift;    // Hue rotation
-uniform float u_contrast;      // Output contrast
-uniform float u_speed;         // Time evolution speed
+// Fractal parameters
+uniform float u_scale;         // Mandelbox scale factor
+uniform float u_foldLimit;     // Box fold limit
+uniform float u_minRadius;     // Minimum radius for sphere fold
+uniform float u_iterations;    // Fractal iterations
+uniform float u_colorCycle;    // Color cycling speed
+uniform float u_detail;        // Detail level (affects ray precision)
+uniform float u_speed;         // Camera drift speed (0 = frozen)
+uniform float u_rotationSpeed; // Fractal rotation speed (0 = frozen)
 
 // Audio features
 uniform float u_rms;
@@ -24,94 +28,18 @@ uniform float u_flux;
 
 #define PI 3.14159265359
 #define TAU 6.28318530718
+#define MAX_STEPS 100
+#define MAX_DIST 50.0
+#define EPSILON 0.001
 
 // ============================================================================
-// NOISE FUNCTIONS (inlined from fbm.glsl for single-file compilation)
+// UTILITIES
 // ============================================================================
 
-vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-vec4 mod289(vec4 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
-vec4 permute(vec4 x) { return mod289(((x * 34.0) + 1.0) * x); }
-vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
-
-float snoise(vec2 v) {
-    const vec4 C = vec4(0.211324865405187, 0.366025403784439, -0.577350269189626, 0.024390243902439);
-    vec2 i = floor(v + dot(v, C.yy));
-    vec2 x0 = v - i + dot(i, C.xx);
-    vec2 i1 = (x0.x > x0.y) ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
-    vec4 x12 = x0.xyxy + C.xxzz;
-    x12.xy -= i1;
-    i = mod289(vec2(i));
-    vec3 p = permute(permute(i.y + vec3(0.0, i1.y, 1.0)) + i.x + vec3(0.0, i1.x, 1.0));
-    vec3 m = max(0.5 - vec3(dot(x0, x0), dot(x12.xy, x12.xy), dot(x12.zw, x12.zw)), 0.0);
-    m = m * m * m * m;
-    vec3 x = 2.0 * fract(p * C.www) - 1.0;
-    vec3 h = abs(x) - 0.5;
-    vec3 ox = floor(x + 0.5);
-    vec3 a0 = x - ox;
-    m *= 1.79284291400159 - 0.85373472095314 * (a0 * a0 + h * h);
-    vec3 g;
-    g.x = a0.x * x0.x + h.x * x0.y;
-    g.yz = a0.yz * x12.xz + h.yz * x12.yw;
-    return 130.0 * dot(m, g);
+mat2 rot2D(float a) {
+    float c = cos(a), s = sin(a);
+    return mat2(c, -s, s, c);
 }
-
-float fbm(vec2 p, int octaves, float lacunarity, float gain) {
-    float value = 0.0;
-    float amplitude = 0.5;
-    float frequency = 1.0;
-    for (int i = 0; i < 8; i++) {
-        if (i >= octaves) break;
-        value += amplitude * snoise(p * frequency);
-        frequency *= lacunarity;
-        amplitude *= gain;
-    }
-    return value;
-}
-
-float fbm(vec2 p) {
-    return fbm(p, 6, 2.0, 0.5);
-}
-
-// ============================================================================
-// DOMAIN WARPING (Inigo Quilez technique)
-// ============================================================================
-
-// Single iteration of domain warping
-vec2 warpOnce(vec2 p, float t) {
-    return vec2(
-        fbm(p + vec2(0.0, 0.0) + t * 0.1),
-        fbm(p + vec2(5.2, 1.3) + t * 0.13)
-    );
-}
-
-// Iterated domain warping - the heart of the world
-float domainWarp(vec2 p, float t, float intensity) {
-    // First warp
-    vec2 q = warpOnce(p, t);
-
-    // Second warp (feeds back on first)
-    vec2 r = vec2(
-        fbm(p + 4.0 * q * intensity + vec2(1.7, 9.2) + t * 0.07),
-        fbm(p + 4.0 * q * intensity + vec2(8.3, 2.8) + t * 0.09)
-    );
-
-    // Final evaluation
-    return fbm(p + 4.0 * r * intensity);
-}
-
-// Get gradient of the warp field (for shading)
-vec2 warpGradient(vec2 p, float t, float intensity) {
-    float eps = 0.01;
-    float cx = domainWarp(p + vec2(eps, 0.0), t, intensity);
-    float cy = domainWarp(p + vec2(0.0, eps), t, intensity);
-    float c = domainWarp(p, t, intensity);
-    return vec2(cx - c, cy - c) / eps;
-}
-
-// ============================================================================
-// COLOR
-// ============================================================================
 
 vec3 hsv2rgb(vec3 c) {
     vec4 K = vec4(1.0, 2.0 / 3.0, 1.0 / 3.0, 3.0);
@@ -119,12 +47,148 @@ vec3 hsv2rgb(vec3 c) {
     return c.z * mix(K.xxx, clamp(p - K.xxx, 0.0, 1.0), c.y);
 }
 
-vec3 palette(float t, float shift) {
-    // Dreamy color palette based on warp value
-    float hue = fract(t * 0.3 + shift);
-    float sat = 0.4 + 0.3 * sin(t * PI);
-    float val = 0.5 + 0.4 * t;
-    return hsv2rgb(vec3(hue, sat, val));
+// ============================================================================
+// MANDELBOX FRACTAL SDF
+// ============================================================================
+
+// Box fold: if component > limit, reflect it
+void boxFold(inout vec3 z, float limit) {
+    z = clamp(z, -limit, limit) * 2.0 - z;
+}
+
+// Sphere fold: if inside inner sphere, invert; if inside outer, scale
+void sphereFold(inout vec3 z, inout float dz, float minR, float maxR) {
+    float r2 = dot(z, z);
+    if (r2 < minR) {
+        float temp = maxR / minR;
+        z *= temp;
+        dz *= temp;
+    } else if (r2 < maxR) {
+        float temp = maxR / r2;
+        z *= temp;
+        dz *= temp;
+    }
+}
+
+// Mandelbox distance estimator
+// Returns: x = distance, y = orbit trap (for coloring)
+vec2 mandelbox(vec3 pos, float scale, float foldLimit, float minRadius, int iters) {
+    vec3 z = pos;
+    float dr = 1.0;
+    float minDist = 1000.0;  // Orbit trap
+
+    float fixedRadius = 1.0;
+    float minRadius2 = minRadius * minRadius;
+    float fixedRadius2 = fixedRadius * fixedRadius;
+
+    for (int i = 0; i < 20; i++) {
+        if (i >= iters) break;
+
+        // Box fold
+        boxFold(z, foldLimit);
+
+        // Sphere fold
+        sphereFold(z, dr, minRadius2, fixedRadius2);
+
+        // Scale and translate
+        z = scale * z + pos;
+        dr = dr * abs(scale) + 1.0;
+
+        // Orbit trap for coloring
+        minDist = min(minDist, length(z));
+    }
+
+    float dist = length(z) / abs(dr);
+    return vec2(dist, minDist);
+}
+
+// ============================================================================
+// SCENE
+// ============================================================================
+
+vec2 sceneSDF(vec3 p) {
+    // Fractal parameters (pure param values, no direct audio)
+    float scale = u_scale;
+    float foldLimit = u_foldLimit;
+    float minRadius = u_minRadius;
+    int iters = int(u_iterations);
+
+    // Rotation controlled by parameter (0 = frozen)
+    float t = u_time * u_rotationSpeed * 0.1;
+    p.xz *= rot2D(t * 0.3);
+    p.xy *= rot2D(t * 0.2);
+
+    return mandelbox(p, scale, foldLimit, minRadius, iters);
+}
+
+// ============================================================================
+// RAYMARCHING
+// ============================================================================
+
+vec3 calcNormal(vec3 p) {
+    vec2 e = vec2(EPSILON, 0.0);
+    return normalize(vec3(
+        sceneSDF(p + e.xyy).x - sceneSDF(p - e.xyy).x,
+        sceneSDF(p + e.yxy).x - sceneSDF(p - e.yxy).x,
+        sceneSDF(p + e.yyx).x - sceneSDF(p - e.yyx).x
+    ));
+}
+
+// Returns: x = distance traveled, y = orbit trap value, z = step count
+vec3 raymarch(vec3 ro, vec3 rd) {
+    float t = 0.0;
+    float orbit = 0.0;
+
+    for (int i = 0; i < MAX_STEPS; i++) {
+        vec3 p = ro + rd * t;
+        vec2 res = sceneSDF(p);
+        float d = res.x;
+        orbit = res.y;
+
+        if (d < EPSILON * t * u_detail) {
+            return vec3(t, orbit, float(i));
+        }
+
+        if (t > MAX_DIST) break;
+
+        t += d * 0.7; // Slightly conservative step
+    }
+
+    return vec3(-1.0, orbit, float(MAX_STEPS));
+}
+
+// ============================================================================
+// COLORING
+// ============================================================================
+
+vec3 fractalColor(float orbit, float steps, vec3 normal, float t) {
+    // Base hue from orbit trap
+    float hue = fract(orbit * 0.15 + u_time * u_colorCycle * 0.1);
+
+    // Saturation from depth/steps
+    float sat = 0.5 + 0.3 * (1.0 - steps / float(MAX_STEPS));
+
+    // Value from lighting
+    vec3 lightDir = normalize(vec3(1.0, 1.0, -0.5));
+    float diffuse = max(dot(normal, lightDir), 0.0);
+    float ambient = 0.2;
+    float val = ambient + diffuse * 0.8;
+
+    // Add rim lighting
+    float rim = pow(1.0 - max(dot(normal, -vec3(0.0, 0.0, 1.0)), 0.0), 3.0);
+    val += rim * 0.3;
+
+    vec3 color = hsv2rgb(vec3(hue, sat, val));
+
+    return color;
+}
+
+vec3 backgroundColor(vec3 rd) {
+    // Gradient background based on ray direction
+    float t = rd.y * 0.5 + 0.5;
+    vec3 top = hsv2rgb(vec3(0.6, 0.3, 0.1));
+    vec3 bottom = hsv2rgb(vec3(0.8, 0.4, 0.05));
+    return mix(bottom, top, t);
 }
 
 // ============================================================================
@@ -132,45 +196,67 @@ vec3 palette(float t, float shift) {
 // ============================================================================
 
 void main() {
-    // Normalized coordinates centered at origin
     vec2 uv = (gl_FragCoord.xy - 0.5 * u_resolution) / min(u_resolution.x, u_resolution.y);
 
-    // Apply camera transform
-    float zoom = u_zoom * (0.8 + u_centroid * 0.4); // Centroid affects zoom
-    vec2 worldPos = uv / zoom + u_cameraPos;
+    // Camera setup
+    float camDist = 3.0 / u_zoom;
 
-    // Time with speed modulation
-    float t = u_time * u_speed * (0.5 + u_rms * 1.0);
+    // Camera position - controlled by cameraPos (from world.js or mouse)
+    // Speed parameter controls automatic drift overlay
+    float driftSpeed = u_speed * 0.1;
+    vec3 ro = vec3(
+        u_cameraPos.x + sin(u_time * driftSpeed * 0.7) * 0.3 * u_speed,
+        u_cameraPos.y + sin(u_time * driftSpeed * 0.5) * 0.3 * u_speed,
+        u_cameraPos.x * 0.3 + sin(u_time * driftSpeed) * 0.5 * u_speed  // Z from X + drift
+    );
 
-    // Warp intensity affected by audio (flatness would go here, using bass for now)
-    float warpAmount = u_warpIntensity * (0.7 + u_bass * 0.6);
+    // Look direction (looking forward with slight offset from camera pos)
+    vec3 lookAt = ro + vec3(0.0, 0.0, 1.0);
 
-    // Domain-warped noise field
-    float field = domainWarp(worldPos, t, warpAmount);
+    // Camera matrix
+    vec3 forward = normalize(lookAt - ro);
+    vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), forward));
+    vec3 up = cross(forward, right);
 
-    // Get gradient for pseudo-3D shading
-    vec2 grad = warpGradient(worldPos, t, warpAmount);
-    float lighting = 0.5 + 0.5 * dot(normalize(grad + vec2(0.001)), vec2(0.7, 0.7));
+    // Ray direction - fixed FOV
+    float fov = 1.5;
+    vec3 rd = normalize(uv.x * right + uv.y * up + fov * forward);
 
-    // Color based on field value
-    vec3 color = palette(field, u_colorShift + t * 0.05);
+    // Raymarch
+    vec3 res = raymarch(ro, rd);
+    float t = res.x;
+    float orbit = res.y;
+    float steps = res.z;
 
-    // Apply lighting/shading
-    color *= 0.6 + 0.4 * lighting;
+    vec3 color;
 
-    // Apply contrast
-    float contrast = u_contrast * (0.8 + u_rms * 0.4);
-    color = mix(vec3(0.5), color, contrast);
+    if (t > 0.0) {
+        // Hit the fractal
+        vec3 p = ro + rd * t;
+        vec3 normal = calcNormal(p);
+        color = fractalColor(orbit, steps, normal, u_time);
 
-    // Subtle vignette
-    float vignette = 1.0 - 0.3 * length(uv);
+        // Fog based on distance
+        float fog = 1.0 - exp(-t * 0.1);
+        color = mix(color, backgroundColor(rd), fog);
+    } else {
+        // Background
+        color = backgroundColor(rd);
+
+        // Add subtle glow based on how close rays got
+        float glow = steps / float(MAX_STEPS);
+        color += vec3(0.1, 0.05, 0.15) * glow;
+    }
+
+    // Contrast
+    color = mix(vec3(0.5), color, 1.2);
+
+    // Vignette
+    float vignette = 1.0 - 0.4 * length(uv);
     color *= vignette;
 
-    // Audio-reactive brightness boost
-    color *= 0.85 + u_rms * 0.3;
-
-    // Flux adds subtle flicker/pulse
-    color += vec3(u_flux * 0.1);
+    // Gamma correction
+    color = pow(color, vec3(0.9));
 
     gl_FragColor = vec4(color, 1.0);
 }

@@ -80,8 +80,12 @@ class Illude {
 
   async init() {
     const canvas = document.getElementById('gl-canvas');
+    this.canvas = canvas;
     this.renderer = new Renderer(canvas);
     this.audio = new AudioPipeline();
+
+    // Setup canvas mouse drag for world navigation
+    this.setupCanvasNavigation(canvas);
 
     // Initialize mixing infrastructure
     await this.renderer.initMixing(this.compositorSource);
@@ -135,6 +139,11 @@ class Illude {
 
     this.buildParamUI();
     this.updateShaderButtons();
+
+    // Notify canvas navigation of shader change
+    if (this.onShaderChange) {
+      this.onShaderChange();
+    }
   }
 
   updateShaderButtons() {
@@ -588,6 +597,53 @@ class Illude {
   }
 
   // ===========================================================================
+  // CANVAS NAVIGATION
+  // ===========================================================================
+
+  setupCanvasNavigation(canvas) {
+    let isDragging = false;
+    let lastX = 0;
+    let lastY = 0;
+
+    canvas.addEventListener('mousedown', (e) => {
+      // Only enable drag navigation for world shader
+      if (this.currentShader !== 'world' || this.mixingEnabled || this.distortEnabled) {
+        return;
+      }
+      isDragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      canvas.style.cursor = 'grabbing';
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+
+      const deltaX = (e.clientX - lastX) / canvas.clientWidth;
+      const deltaY = (e.clientY - lastY) / canvas.clientHeight;
+
+      // Update world engine position directly
+      this.worldEngine.position.x -= deltaX * 2;
+      this.worldEngine.position.y += deltaY * 2; // Inverted for natural feel
+
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+
+    document.addEventListener('mouseup', () => {
+      if (isDragging) {
+        isDragging = false;
+        canvas.style.cursor = 'default';
+      }
+    });
+
+    // Update cursor on shader change
+    this.onShaderChange = () => {
+      canvas.style.cursor = this.currentShader === 'world' ? 'grab' : 'default';
+    };
+  }
+
+  // ===========================================================================
   // UI SETUP
   // ===========================================================================
 
@@ -853,14 +909,6 @@ class Illude {
       if (meterFill) meterFill.style.width = `${features.rms * 100}%`;
     }
 
-    // Update world engine if active
-    if (this.currentShader === 'world' && !this.mixingEnabled && !this.distortEnabled) {
-      this.worldEngine.update(deltaTime, features);
-      const worldUniforms = this.worldEngine.getUniforms();
-      this.renderer.setParam('cameraPos', worldUniforms.cameraPos);
-      this.renderer.setParam('zoom', worldUniforms.zoom);
-    }
-
     // Build filtered features
     const filteredFeatures = { rms: 0, centroid: 0, bass: 0, mid: 0, high: 0, flux: 0 };
     const enabledSources = new Set();
@@ -877,6 +925,17 @@ class Illude {
     }
 
     this.renderer.setAudioFeatures(filteredFeatures);
+
+    // Update world engine if active (uses filtered features, respects param modes)
+    if (this.currentShader === 'world' && !this.mixingEnabled && !this.distortEnabled) {
+      // Get speed param value to control drift
+      const speedParam = this.paramDefs.find((p) => p.name === 'speed');
+      const speedValue = speedParam ? speedParam.value : 1.0;
+      this.worldEngine.update(deltaTime, filteredFeatures, speedValue);
+      const worldUniforms = this.worldEngine.getUniforms();
+      this.renderer.setParam('cameraPos', worldUniforms.cameraPos);
+      this.renderer.setParam('zoom', worldUniforms.zoom);
+    }
 
     // Update audio-driven parameters (skip in distort mode - handled separately)
     if (this.audio.isRunning && !this.distortEnabled) {

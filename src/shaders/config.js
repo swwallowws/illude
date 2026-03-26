@@ -82,14 +82,17 @@ export const SHADER_CONFIG = {
     name: 'World Engine',
     file: 'world.glsl',
     params: [
-      { name: 'warpIntensity', label: 'Warp', min: 0, max: 1, value: 0.7, audioSource: 'bass' },
-      { name: 'colorShift', label: 'Color Shift', min: 0, max: 1, value: 0.0, audioSource: null },
-      { name: 'contrast', label: 'Contrast', min: 0.5, max: 2.0, value: 1.2, audioSource: 'rms' },
-      { name: 'speed', label: 'Evolution', min: 0.1, max: 2.0, value: 0.5, audioSource: null },
+      { name: 'scale', label: 'Scale', min: -3.0, max: -1.0, value: -2.0, audioSource: 'bass' },
+      { name: 'foldLimit', label: 'Fold', min: 0.5, max: 2.0, value: 1.0, audioSource: null },
+      { name: 'minRadius', label: 'Radius', min: 0.1, max: 1.0, value: 0.5, audioSource: 'centroid' },
+      { name: 'iterations', label: 'Iterations', min: 4, max: 15, value: 10, audioSource: null },
+      { name: 'colorCycle', label: 'Color Cycle', min: 0, max: 2, value: 0.5, audioSource: 'flux' },
+      { name: 'detail', label: 'Detail', min: 0.5, max: 2.0, value: 1.0, audioSource: null },
+      { name: 'speed', label: 'Speed', min: 0, max: 2.0, value: 0.0, audioSource: 'rms' },
+      { name: 'rotationSpeed', label: 'Rotation', min: 0, max: 1.0, value: 0.2, audioSource: null },
     ],
     hasPhase: false,
-    isWorld: true, // Special flag for world engine shader
-    // World shader has special camera uniforms managed by WorldEngine
+    isWorld: true,
   },
 };
 

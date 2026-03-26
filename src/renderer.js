@@ -24,8 +24,8 @@ const UNIFORM_NAMES = [
   'gridFreq', 'distortAmt', 'distortFreq', 'lineWidth',
   // Electric field shader
   'numCharges', 'chargeStrength', 'chargeSpread', 'fieldDecay', 'glowIntensity', 'motionSpeed',
-  // World engine shader
-  'cameraPos', 'zoom', 'warpIntensity', 'colorShift', 'speed',
+  // World engine shader (raymarched fractal)
+  'cameraPos', 'zoom', 'scale', 'foldLimit', 'minRadius', 'iterations', 'colorCycle', 'detail', 'speed', 'rotationSpeed',
   // Distort mode
   'displacement', 'distortStrength',
   // Audio features

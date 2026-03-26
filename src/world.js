@@ -88,16 +88,23 @@ export class WorldEngine {
    *
    * @param {number} deltaTime - Time since last frame in seconds
    * @param {Object} audioFeatures - { rms, centroid, bass, mid, high, flux }
+   * @param {number} speedMultiplier - Overall speed multiplier (0 = frozen)
    */
-  update(deltaTime, audioFeatures = {}) {
+  update(deltaTime, audioFeatures = {}, speedMultiplier = 1.0) {
     this.time += deltaTime;
+
+    // If speed is 0, don't drift at all
+    if (speedMultiplier <= 0) {
+      this.audioSpeed = 0;
+      return;
+    }
 
     const rms = audioFeatures.rms || 0;
     const centroid = audioFeatures.centroid || 0;
     const flux = audioFeatures.flux || 0;
 
     // Speed based on RMS (loud = fast, silence = slow hover)
-    const targetSpeed = this.baseSpeed + rms * (this.maxSpeed - this.baseSpeed);
+    const targetSpeed = (this.baseSpeed + rms * (this.maxSpeed - this.baseSpeed)) * speedMultiplier;
     this.audioSpeed = this.audioSpeed * 0.9 + targetSpeed * 0.1;
 
     // Zoom based on centroid (bright = zoom in, dark = zoom out)
