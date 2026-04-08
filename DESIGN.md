@@ -375,7 +375,7 @@ M4L is the musical intelligence layer that makes audio→visual mapping *meaning
 
 ---
 
-## Procedural World Engine (planned)
+## Procedural World Engine
 
 ### Vision
 
@@ -423,29 +423,35 @@ Moving through the fractal while slowly varying parameters creates the sense of 
 
 ### The Drift
 
-The camera moves through the fractal on two axes:
-1. **XY drift** — smooth noise-driven lateral movement, controllable via `world.js`
-2. **Z drift** — continuous forward motion with gentle wobble, built into the shader
+The camera moves through the fractal via two control systems:
+
+1. **`world.js`** — noise-driven XY position, responds to audio when `speed > 0`
+2. **Shader** — oscillating movement overlay when `speed > 0`, controlled by `speed` param
 
 ```js
-// world.js, each frame:
-velocity += noiseDirection(position, time) * audioSpeed;
+// world.js — only drifts when speedMultiplier > 0
+if (speedMultiplier <= 0) return; // Frozen
+velocity += noiseDirection(position, time) * audioSpeed * speedMultiplier;
 position += velocity * deltaTime;
 ```
 
-The shader combines these with its own time-based forward movement:
 ```glsl
-ro.z = u_time * 0.2 + sin(u_time * 0.1) * 0.5; // Forward drift with wobble
+// world.glsl — bounded oscillation, scaled by speed param
+float driftSpeed = u_speed * 0.1;
+ro.x = u_cameraPos.x + sin(u_time * driftSpeed * 0.7) * 0.3 * u_speed;
+ro.y = u_cameraPos.y + sin(u_time * driftSpeed * 0.5) * 0.3 * u_speed;
+ro.z = u_cameraPos.x * 0.3 + sin(u_time * driftSpeed) * 0.5 * u_speed;
 ```
+
+**Manual navigation**: When `speed = 0`, drag on canvas to navigate directly.
 
 **Audio → world parameter mappings**:
 | Audio feature | World parameter | Character |
 |---------------|-----------------|-----------|
-| RMS amplitude | drift velocity | Loud = rush forward, silence = hover |
-| Spectral centroid | zoom/FOV | Bright sound tightens FOV, dark widens |
-| Flux/transients | velocity perturbation | Each transient nudges the path |
-| Bass | `scale` parameter | Low frequencies shift geometry |
+| RMS amplitude | `speed` | Loud = drift, silence = frozen |
+| Bass | `scale` | Low frequencies shift geometry |
 | Centroid | `minRadius` | Brightness affects sphere fold |
+| Flux | `colorCycle` | Transients shift color palette |
 
 ### Transitions Between Worlds
 
@@ -478,22 +484,24 @@ Future integration possibilities:
 - Camera drift through the fractal driven by noise-based velocity
 
 **Parameters**:
-| Name | Range | Description |
-|------|-------|-------------|
-| `scale` | -3 to -1 | Mandelbox scale factor (negative = inside-out) |
-| `foldLimit` | 0.5–2.0 | Box fold limit (affects geometry sharpness) |
-| `minRadius` | 0.1–1.0 | Sphere fold inner radius |
-| `iterations` | 4–15 | Fractal iteration depth |
-| `colorCycle` | 0–2 | Color cycling speed from orbit trap |
-| `detail` | 0.5–2.0 | Ray precision (higher = sharper but slower) |
+| Name | Range | Default | Description |
+|------|-------|---------|-------------|
+| `scale` | -3 to -1 | -2.0 | Mandelbox scale factor (negative = inside-out) |
+| `foldLimit` | 0.5–2.0 | 1.0 | Box fold limit (affects geometry sharpness) |
+| `minRadius` | 0.1–1.0 | 0.5 | Sphere fold inner radius |
+| `iterations` | 4–15 | 10 | Fractal iteration depth |
+| `colorCycle` | 0–2 | 0.5 | Color cycling speed from orbit trap |
+| `detail` | 0.5–2.0 | 1.0 | Ray precision (higher = sharper but slower) |
+| `speed` | 0–2 | 0 | Camera drift speed (0 = frozen, enables mouse nav) |
+| `rotationSpeed` | 0–1 | 0.2 | Fractal rotation speed (0 = no rotation) |
 
-**Audio mappings**:
+**Audio mappings** (default sources, all toggleable):
 | Audio feature | Parameter | Effect |
 |---------------|-----------|--------|
+| RMS | `speed` | Loudness drives drift speed |
 | Bass | `scale` | Low frequencies shift geometry structure |
 | Centroid | `minRadius` | Bright sounds affect sphere fold behavior |
 | Flux | `colorCycle` | Transients shift color palette |
-| RMS | camera velocity + glow | Loudness drives drift speed and brightness |
 
 **Future possibilities**:
 - Multiple fractal types (Mandelbulb, Menger sponge, Apollonian gasket)
@@ -637,7 +645,7 @@ All parameters controlled manually via sliders in the browser UI, or MIDI CC / O
 - Start with "ALL A" for pure audio-reactive, then switch specific params to M for direct control
 - Keep one hand on Push for shader/world switching, let audio drive the rest
 - For recording/streaming: capture browser window via OBS, output to second screen
-- World engine works best as a background layer under illusion shaders (Layer mode)
+- World engine: set `speed=0` and `rotation=0` for full manual control, drag canvas to navigate
 
 ---
 
@@ -656,5 +664,5 @@ All parameters controlled manually via sliders in the browser UI, or MIDI CC / O
 
 ---
 
-*Last updated: March 2026*
+*Last updated: April 2026*
 *Context: conversation with Claude (claude.ai) — illusion visualizer + procedural world engine design session*
