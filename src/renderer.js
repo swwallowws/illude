@@ -42,6 +42,12 @@ const COMPOSITOR_UNIFORMS = [
 
 const MAX_LAYERS = 4;
 
+// The longest step any animation takes in one frame, in seconds
+export const MAX_FRAME_TIME = 0.1;
+
+// Params animatePhases moves every frame
+const ANIMATED_PARAMS = ['phase', 'phi1', 'phi2'];
+
 export class Renderer {
   constructor(canvas) {
     this.canvas = canvas;
@@ -59,6 +65,7 @@ export class Renderer {
     this.shaderUniforms = {};      // Uniforms by shader ID
     this.layerFramebuffers = [];   // Framebuffers for each layer
     this.layerTextures = [];       // Textures for each layer
+    this.layerSize = null;         // [width, height] the layer textures were made at
     this.activeLayers = [];        // Array of { shaderId, opacity, params }
     this.compositorProgram = null;
     this.compositorUniforms = {};
@@ -89,8 +96,10 @@ export class Renderer {
     this.simWidth = 0;
     this.simHeight = 0;
 
-    // Dynamic parameters
-    this.params = {};
+    // Dynamic parameters. The animated ones (phase turns the radial grating and the distortion
+    // grid, phi1 and phi2 slide the moiré gratings) move every frame, so they exist from the
+    // start in every mode.
+    this.params = { phase: 0, phi1: 0, phi2: 0 };
 
     // Audio features
     this.audioFeatures = {
@@ -459,6 +468,7 @@ export class Renderer {
       this.layerFramebuffers[i] = fb;
     }
 
+    this.layerSize = [this.canvas.width, this.canvas.height];
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
@@ -605,7 +615,9 @@ export class Renderer {
         this.initSimulationFramebuffers();
       }
 
-      if (this.mixingEnabled && this.layerFramebuffers.length > 0) {
+      // layer textures exist from startup, mixing on or not: they must follow every resize
+      // or turning mixing on later renders the layers at the old size
+      if (this.layerFramebuffers.length > 0) {
         this.initLayerFramebuffers();
       }
 
@@ -635,6 +647,7 @@ export class Renderer {
     if (this.isRunning) return;
     this.isRunning = true;
     this.startTime = performance.now();
+    this.lastFrame = this.startTime;
     this.render();
   }
 
@@ -650,7 +663,8 @@ export class Renderer {
     if (!this.isRunning) return;
 
     const now = performance.now();
-    const deltaTime = (now - this.lastFrame) / 1000;
+    // a hidden tab gets no frames: carry on from where it was instead of jumping ahead
+    const deltaTime = Math.min((now - this.lastFrame) / 1000, MAX_FRAME_TIME);
     this.lastFrame = now;
 
     // Animate phases
@@ -850,6 +864,18 @@ export class Renderer {
     }
   }
 
+  /**
+   * A layer's own params over the global ones, except the params animated here every frame:
+   * the layer only holds their slider value, which would hold them still in mix and distort.
+   */
+  paramsForLayer(layerParams) {
+    const merged = { ...this.params, ...layerParams };
+    for (const name of ANIMATED_PARAMS) {
+      if (name in this.params) merged[name] = this.params[name];
+    }
+    return merged;
+  }
+
   setUniformsForLayer(uniformsObj, now, layerParams) {
     const gl = this.gl;
 
@@ -860,8 +886,7 @@ export class Renderer {
       gl.uniform1f(uniformsObj.time, (now - this.startTime) / 1000);
     }
 
-    // Use layer-specific params merged with global params
-    const mergedParams = { ...this.params, ...layerParams };
+    const mergedParams = this.paramsForLayer(layerParams);
     for (const [name, value] of Object.entries(mergedParams)) {
       if (uniformsObj[name] !== undefined) {
         // Handle vec2 uniforms (arrays)

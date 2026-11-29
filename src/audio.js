@@ -38,13 +38,17 @@ export class AudioPipeline {
     this.targets = { ...this.features };
 
     this.isRunning = false;
+    this.starting = false;
   }
 
   /**
    * Initialize audio context and request microphone access
    */
   async start() {
-    if (this.isRunning) return;
+    if (this.isRunning) return true;
+    // a second click while the browser is still asking for the microphone
+    if (this.starting) return false;
+    this.starting = true;
 
     try {
       // Create audio context
@@ -79,7 +83,12 @@ export class AudioPipeline {
       return true;
     } catch (err) {
       console.error('Audio initialization failed:', err);
+      // the microphone was refused: close the context opened for it instead of leaking one
+      // per attempt
+      this.stop();
       return false;
+    } finally {
+      this.starting = false;
     }
   }
 
@@ -89,11 +98,21 @@ export class AudioPipeline {
   stop() {
     if (this.stream) {
       this.stream.getTracks().forEach(track => track.stop());
+      this.stream = null;
     }
     if (this.context) {
       this.context.close();
+      this.context = null;
     }
+    this.source = null;
+    this.analyser = null;
     this.isRunning = false;
+
+    // nothing is listening any more, so nothing should look like it is
+    for (const key of Object.keys(this.features)) {
+      this.features[key] = 0;
+      this.targets[key] = 0;
+    }
   }
 
   /**

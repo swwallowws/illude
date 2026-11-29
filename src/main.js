@@ -47,8 +47,6 @@ class Illude {
     this.paramModes = {};
     this.paramSensitivity = {};
     this.sensitivity = 1.0;
-
-    this.init();
   }
 
   get shaderDef() {
@@ -687,7 +685,10 @@ class Illude {
     const audioBtn = document.getElementById('start-audio');
     audioBtn.addEventListener('click', async () => {
       if (!this.audio.isRunning) {
+        // no second request while the browser is still asking for the microphone
+        audioBtn.disabled = true;
         const success = await this.audio.start();
+        audioBtn.disabled = false;
         if (success) {
           audioBtn.textContent = 'Microphone Active';
           audioBtn.classList.add('active');
@@ -700,6 +701,8 @@ class Illude {
         audioBtn.textContent = 'Enable Microphone';
         audioBtn.classList.remove('active');
         document.getElementById('audio-status').textContent = 'Not connected';
+        const meterFill = document.getElementById('audio-meter-fill');
+        if (meterFill) meterFill.style.width = '0%';
       }
     });
 
@@ -741,12 +744,17 @@ class Illude {
     }
 
     this.saveCurrentLayerModes();
+    this.updateToggleAllLabel();
+  }
 
+  // The all-modes button shows whether any parameter listens to audio. It is redrawn with the
+  // parameters, so it follows a shader or layer switch too.
+  updateToggleAllLabel() {
     const toggleAllBtn = document.getElementById('toggle-all-modes');
-    if (toggleAllBtn) {
-      toggleAllBtn.textContent = newMode === 'audio' ? 'ALL A' : 'ALL M';
-      toggleAllBtn.classList.toggle('manual', newMode === 'manual');
-    }
+    if (!toggleAllBtn) return;
+    const anyAudio = this.paramDefs.some(p => p.audioSource && this.paramModes[p.name] === 'audio');
+    toggleAllBtn.textContent = anyAudio ? 'ALL A' : 'ALL M';
+    toggleAllBtn.classList.toggle('manual', !anyAudio);
   }
 
   buildParamUI() {
@@ -796,6 +804,7 @@ class Illude {
             modeBtn.classList.remove('audio');
           }
           slider.classList.remove('audio-driven');
+          this.updateToggleAllLabel();
         }
       });
 
@@ -805,6 +814,8 @@ class Illude {
         this.setupModeToggle(modeBtn, wrapper, slider, param);
       }
     }
+
+    this.updateToggleAllLabel();
   }
 
   setupModeToggle(modeBtn, wrapper, slider, param) {
@@ -872,6 +883,7 @@ class Illude {
         modeBtn.textContent = this.paramModes[param.name] === 'audio' ? 'A' : 'M';
         modeBtn.classList.toggle('audio', this.paramModes[param.name] === 'audio');
         slider.classList.toggle('audio-driven', this.paramModes[param.name] === 'audio');
+        this.updateToggleAllLabel();
       }
       didDrag = false;
     });
@@ -1019,6 +1031,9 @@ window.addEventListener('DOMContentLoaded', async () => {
       loadCompositor(),
     ]);
     window.illude = new Illude(shaders, compositorSource);
+    // awaited here so a failure (no WebGL, a shader that won't compile) reaches the message
+    // below instead of leaving a blank page
+    await window.illude.init();
   } catch (error) {
     console.error('Failed to initialize ILLUDE:', error);
     document.body.innerHTML = `<div style="color: red; padding: 20px;">

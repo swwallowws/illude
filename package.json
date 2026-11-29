@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/audio.test.mjs tests/world.test.mjs",
+    "check:browser": "node tests/browser-check.mjs"
+  }
+}
