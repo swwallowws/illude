@@ -3,6 +3,9 @@
  * Handles smooth noise-driven camera path through the procedural world
  */
 
+// The longest step the camera takes in one frame, in seconds
+const MAX_STEP = 0.1;
+
 export class WorldEngine {
   constructor() {
     // Camera state
@@ -91,6 +94,8 @@ export class WorldEngine {
    * @param {number} speedMultiplier - Overall speed multiplier (0 = frozen)
    */
   update(deltaTime, audioFeatures = {}, speedMultiplier = 1.0) {
+    // a hidden tab gets no frames: carry on from where the camera was instead of jumping
+    deltaTime = Math.min(deltaTime, MAX_STEP);
     this.time += deltaTime;
 
     // If speed is 0, don't drift at all
